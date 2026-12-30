@@ -20,6 +20,7 @@ struct SourceDebugView: View {
     @State private var resolveError: String?
     @State private var isResolving = false
     @State private var refreshing = false
+    @State private var playbackRequest: PlaybackRequest?
 
     enum Mode: String, CaseIterable, Identifiable {
         case latest
@@ -430,7 +431,7 @@ struct SourceDebugView: View {
                             .font(theme.font(size: 15, weight: .bold))
                             .foregroundStyle(theme.palette.textPrimary)
                         ForEach(Array(detail.media.enumerated()), id: \.offset) { _, media in
-                            resolvedRow(media)
+                            resolvedRow(media, item: detail.item)
                         }
                     }
                 }
@@ -440,6 +441,10 @@ struct SourceDebugView: View {
             .background(theme.palette.background.ignoresSafeArea())
             .navigationTitle("Resolved Media")
             .navigationBarTitleDisplayMode(.inline)
+            .fullScreenCover(item: $playbackRequest) { request in
+                PlayerScreen(request: request)
+                    .environmentObject(theme)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { selectedMedia = nil }
@@ -450,11 +455,24 @@ struct SourceDebugView: View {
         .environmentObject(theme)
     }
 
-    private func resolvedRow(_ media: ResolvedMedia) -> some View {
+    private func resolvedRow(_ media: ResolvedMedia, item: MediaItem) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 10) {
                 PillLabel(text: media.kind.rawValue, icon: media.kind == .video ? "play.fill" : "photo")
                 Spacer()
+                if media.kind == .video {
+                    Button {
+                        playbackRequest = PlaybackRequest(item: item, media: media, autoplay: true)
+                    } label: {
+                        Label("Play", systemImage: "play.fill")
+                            .font(theme.font(size: 12, weight: .bold))
+                            .foregroundStyle(theme.palette.onAccent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(theme.palette.accent, in: Capsule(style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
                 Button {
                     UIPasteboard.general.string = media.url
                     theme.tapFeedback()
