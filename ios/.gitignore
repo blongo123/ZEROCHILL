@@ -1,0 +1,10 @@
+# Xcode build products and user state
+build/
+DerivedData/
+archive/
+*.xcuserstate
+xcuserdata/
+*.xcresult
+.DS_Store
+# Local secrets (never commit)
+Config/Local.xcconfig
