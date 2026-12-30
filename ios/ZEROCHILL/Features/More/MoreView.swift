@@ -4,6 +4,7 @@ enum MoreRoute: Hashable {
     case settings
     case notice
     case about
+    case sourceDebug
 }
 
 /// More tab: compact two-column menu with settings, safety notice and about.
@@ -34,6 +35,11 @@ struct MoreTab: View {
                             MoreTile(icon: "info.circle.fill", title: "About", subtitle: "Version and notices")
                         }
                         .buttonStyle(.plain)
+
+                        NavigationLink(value: MoreRoute.sourceDebug) {
+                            MoreTile(icon: "wrench.and.screwdriver.fill", title: "Source Debug", subtitle: "Config, adapters and test calls")
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
@@ -62,6 +68,8 @@ struct MoreTab: View {
                     NoticeSheet(isPushed: true)
                 case .about:
                     AboutView()
+                case .sourceDebug:
+                    SourceDebugView()
                 }
             }
         }

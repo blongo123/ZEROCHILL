@@ -1,0 +1,247 @@
+{
+  "schemaVersion": 1,
+  "configVersion": 5,
+  "updatedAt": "2026-10-06T00:30:00Z",
+  "global": {
+    "sourceKillSwitchesEnabled": true,
+    "fallbacksEnabled": true
+  },
+  "sources": {
+    "fapello": {
+      "enabled": true,
+      "baseUrl": "https://fapello.com/",
+      "fallbackDomains": [],
+      "userAgent": "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36",
+      "requestHeaders": {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Encoding": "gzip, deflate",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+        "DNT": "1",
+        "Sec-Fetch-Site": "same-origin",
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate"
+      },
+      "ajaxHeaders": {
+        "Accept": "application/json,text/javascript,*/*;q=0.8",
+        "X-Requested-With": "XMLHttpRequest",
+        "Origin": "https://fapello.com",
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-Mode": "cors"
+      },
+      "refererOverride": "",
+      "requestTimeoutMs": 15000,
+      "ajaxTimeoutMs": 8000,
+      "retryCount": 1,
+      "routes": {
+        "search": "search_v2/?ajax=1&q={query}&type=models&limit={limit}&offset={offset}",
+        "creatorMedia": "ajax/model/{slug}/page-{page}/",
+        "creatorProfileFirst": "{slug}/",
+        "creatorProfilePage": "{slug}/page-{page}/",
+        "listingNewFirst": "",
+        "listingNewPage": "page-{page}/",
+        "listingHotFirst": "hot/",
+        "listingHotPage": "hot-{page}/",
+        "listingPopularFirst": "popular/",
+        "listingPopularPage": "popular-{page}/",
+        "popularVideosFirst": "popular_videos/week/",
+        "popularVideosPage": "popular_videos/week/page-{page}/"
+      },
+      "selectors": {
+        "creatorLinks": "a[href]",
+        "mediaLinks": "a[href],a[data-href],a[data-url],[data-post],[data-permalink]",
+        "videoSources": "video,source",
+        "images": "img",
+        "nextPageLinks": "link[rel=next][href],a[rel=next][href],a[href]",
+        "playableVideo": "meta[property=og:video][content],meta[property=og:video:url][content],meta[property=og:video:secure_url][content],meta[name=twitter:player:stream][content],video source[src],video source[data-src],video[src],video[data-src]",
+        "playableImage": ".uk-align-center,meta[property=og:image][content]"
+      },
+      "patterns": {
+        "postPath": "(?i)^/(?:video/(?:[^/]+/)?[0-9]+|[^/]+/[0-9]+)/?$",
+        "contentUrl": "(?is)[\\\"']contentUrl[\\\"']\\s*:\\s*[\\\"'](https?://[^\\\"']+)[\\\"']",
+        "scriptMediaUrl": "(?is)(?:https?:)?(?:\\\\/|/){2}[^\\s\\\"'<>]+?\\.(?:jpe?g|png|webp|avif|gif|mp4|webm|m4v|mov|m3u8|mpd)(?:\\?[^\\s\\\"'<>]*)?"
+      },
+      "cdnHosts": [
+        "cdn.fapello.com",
+        "video.fapello.com"
+      ]
+    },
+    "bunkr": {
+      "enabled": true,
+      "indexUrl": "https://balbums.st/",
+      "pageOrigins": [
+        "https://bunkr.fi",
+        "https://bunkr.cr",
+        "https://bunkr.site",
+        "https://bunkr.ph"
+      ],
+      "fallbackOrigins": [
+        "https://bunkrr.su"
+      ],
+      "apiEndpoints": [
+        "https://dl.bunkr.cr/api/_001_v2",
+        "https://apidl.bunkr.ru/api/_001_v2"
+      ],
+      "signUrl": "https://glb-apisign.cdn.cr/sign",
+      "downloadRoot": "https://dl.bunkr.cr/",
+      "userAgent": "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36",
+      "requestHeaders": {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
+      },
+      "refererOverride": "",
+      "requestTimeoutMs": 12000,
+      "signTimeoutMs": 4000,
+      "retryCount": 1,
+      "selectors": {
+        "albumLinks": "a[href*=/a/]",
+        "directVideo": "video[src],video source[src],source[type*=video][src]",
+        "directImage": "main img[src],.lightgallery img[src],img[data-src],picture source[src]"
+      },
+      "cdnHosts": [
+        "cdn.cr",
+        "scdn.st",
+        "bunkr.ru",
+        "bunkrr.su"
+      ]
+    },
+    "wikifeet": {
+      "enabled": false,
+      "baseUrl": "https://wikifeet.com/",
+      "fallbackDomains": [],
+      "pictureHost": "pics.wikifeet.com",
+      "thumbnailHost": "thumbs.wikifeet.com",
+      "userAgent": "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36",
+      "requestHeaders": {
+        "Accept-Encoding": "identity",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+      },
+      "ajaxHeaders": {
+        "Accept": "application/json,text/html,*/*;q=0.8",
+        "X-Requested-With": "XMLHttpRequest"
+      },
+      "refererOverride": "",
+      "requestTimeoutMs": 15000,
+      "ajaxTimeoutMs": 6000,
+      "retryCount": 1,
+      "searchRoute": "search/{query}",
+      "searchSelector": "#searchresults a[href], a[href]"
+    },
+    "wikifeetx": {
+      "enabled": true,
+      "baseUrl": "https://wikifeetx.com/",
+      "fallbackDomains": [],
+      "pictureHost": "pics.wikifeet.com",
+      "thumbnailHost": "thumbs.wikifeet.com",
+      "userAgent": "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36",
+      "requestHeaders": {
+        "Accept-Encoding": "identity",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+      },
+      "ajaxHeaders": {
+        "Accept": "application/json,text/html,*/*;q=0.8",
+        "X-Requested-With": "XMLHttpRequest"
+      },
+      "refererOverride": "",
+      "requestTimeoutMs": 15000,
+      "ajaxTimeoutMs": 6000,
+      "retryCount": 1,
+      "searchRoute": "search/{query}",
+      "searchSelector": "#searchresults a[href], a[href]"
+    },
+    "kaotic": {
+      "enabled": true,
+      "baseUrl": "https://kaotic.com/",
+      "fallbackDomains": [],
+      "userAgent": "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36",
+      "requestHeaders": {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9"
+      },
+      "refererOverride": "",
+      "requestTimeoutMs": 18000,
+      "retryCount": 1,
+      "routes": {
+        "feedFirst": "",
+        "feedPage": "?page={page}"
+      },
+      "selectors": {
+        "cardLinks": "a[href*=/video/]",
+        "playableVideo": "video[src],video source[src],source[type*=video][src],meta[property=og:video][content],meta[property=og:video:url][content],meta[property=og:video:secure_url][content],meta[name=twitter:player:stream][content]"
+      },
+      "patterns": {
+        "pageUrl": "(?i)^https?://(?:www\\.)?kaotic\\.com/video/[^?#]+",
+        "scriptMediaUrl": "(?i)https?://[^\\s\\\"'<>]+?\\.(?:m3u8|mpd|mp4|webm|m4v)(?:\\?[^\\s\\\"'<>]*)?"
+      }
+    },
+    "onlyhaven": {
+      "enabled": true,
+      "baseUrl": "https://cum.st/",
+      "fallbackDomains": [],
+      "userAgent": "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36",
+      "requestHeaders": {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9"
+      },
+      "refererOverride": "",
+      "requestTimeoutMs": 18000,
+      "retryCount": 1,
+      "routes": {
+        "creatorSearch": "creators?cq={query}",
+        "creatorSearchApi": "api/v1/creators?q={query}&n={limit}&o={offset}",
+        "creatorPage": "creators/{service}/{id}?page={page}",
+        "creatorPostsApi": "api/v1/{service}/user/{id}/posts?o={offset}&n={limit}",
+        "creatorCategoryApi": "api/v1/creators?gender={category}&content=imported&n={limit}&o={offset}",
+        "creatorCategorySearchApi": "api/v1/creators?q={query}&gender={category}&content=imported&n={limit}&o={offset}"
+      },
+      "selectors": {
+        "creatorLinks": "a[href*=/creators/]",
+        "mediaLinks": "a[href*=/posts/],a[href$='.jpg'],a[href$='.jpeg'],a[href$='.png'],a[href$='.webp'],a[href$='.gif'],a[href$='.mp4'],a[href$='.webm'],a[href$='.m4v'],video[src],video source[src],img[src]",
+        "playableVideo": "video[src],video source[src],source[type*=video][src],meta[property=og:video][content],meta[property=og:video:url][content],meta[property=og:video:secure_url][content]",
+        "playableImage": "meta[property=og:image][content],img[src]"
+      },
+      "patterns": {
+        "creatorUrl": "(?i)^https?://(?:www\\.)?cum\\.st/creators/([a-z0-9_-]+)/([a-z0-9_-]+)(?:[/?#].*)?$",
+        "scriptMediaUrl": "(?i)https?://[^\\s\\\"'<>]+?\\.(?:jpg|jpeg|png|webp|gif|mp4|webm|m4v|m3u8)(?:\\?[^\\s\\\"'<>]*)?"
+      },
+      "mediaBaseUrl": "https://cdn.cum.st/media/",
+      "imageBaseUrl": "https://img.cum.st/",
+      "categoryValues": {
+        "women": "woman",
+        "men": "man",
+        "trans_women": "trans_woman",
+        "trans_men": "trans_man",
+        "non_binary": "nonbinary",
+        "groups": "group"
+      }
+    },
+    "baddiehub": {
+      "enabled": true,
+      "baseUrl": "https://baddiehub.com/",
+      "fallbackDomains": [],
+      "userAgent": "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36",
+      "requestHeaders": {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9"
+      },
+      "refererOverride": "",
+      "requestTimeoutMs": 12000,
+      "retryCount": 0,
+      "routes": {
+        "listingFirst": "?filter=latest",
+        "listingPage": "page/{page}/?filter=latest",
+        "categoriesFirst": "categories/",
+        "categoriesPage": "categories/page/{page}/",
+        "categoryFirst": "category/{slug}/",
+        "categoryPage": "category/{slug}/page/{page}/"
+      },
+      "selectors": {
+        "categoryLinks": "a[href*='/category/']",
+        "cardLinks": "a[href]",
+        "playableFrame": "iframe[src*='player-x.php'][src*='q=']",
+        "playableVideo": "video source[src],source[src],video[src]"
+      }
+    }
+  }
+}
