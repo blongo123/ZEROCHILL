@@ -324,6 +324,69 @@ struct CheckRow: View {
     }
 }
 
+// MARK: - Media row
+
+/// Compact horizontal media row used in Shows, Library and download lists.
+struct MediaRow: View {
+    let item: MediaItem
+    var subtitle: String? = nil
+    var trailingText: String? = nil
+    var progress: Double? = nil
+    @EnvironmentObject private var theme: AppTheme
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack(alignment: .bottomLeading) {
+                RemoteImage(url: URL(string: item.thumbnailURL ?? ""))
+                    .frame(width: 104, height: 66)
+                    .clipped()
+                if let progress = progress, progress > 0 {
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Color.white.opacity(0.25))
+                            Rectangle().fill(theme.palette.accent)
+                                .frame(width: proxy.size.width * min(max(progress, 0), 1))
+                        }
+                    }
+                    .frame(width: 104, height: 3)
+                }
+            }
+            .frame(width: 104, height: 66)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(theme.palette.raised)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.shortTitle)
+                    .font(theme.font(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.palette.textPrimary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(subtitle ?? rowSubtitle)
+                    .font(theme.font(size: 12))
+                    .foregroundStyle(theme.palette.textMuted)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if let trailingText = trailingText {
+                Text(trailingText)
+                    .font(theme.font(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.palette.textMuted)
+            } else {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.palette.textMuted)
+            }
+        }
+        .padding(10)
+        .glassSurface(16, interactive: true)
+        .contentShape(Rectangle())
+    }
+
+    private var rowSubtitle: String {
+        [item.sourceName, item.creator].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
 // MARK: - Web link helper
 
 struct InfoRow: View {

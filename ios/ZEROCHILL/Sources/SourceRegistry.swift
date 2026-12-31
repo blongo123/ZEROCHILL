@@ -27,6 +27,8 @@ final class SourceRegistry: ObservableObject {
         }
         var list: [SourceAdapter] = []
         list.append(FapelloSource(config: config.sources.fapello, global: config.global))
+        list.append(OnlyHavenSource(config: config.sources.onlyhaven, global: config.global))
+        list.append(BunkrSource(config: config.sources.bunkr, global: config.global))
         adapters = list
     }
 

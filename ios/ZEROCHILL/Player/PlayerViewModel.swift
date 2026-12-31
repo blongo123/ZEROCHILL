@@ -28,6 +28,7 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var pipError: String?
 
     var onEnded: (() -> Void)?
+    var onProgress: ((Double, Double) -> Void)?
 
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
@@ -227,8 +228,12 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func toggleMute() {
-        isMuted.toggle()
-        player.isMuted = isMuted
+        setMuted(!isMuted)
+    }
+
+    func setMuted(_ muted: Bool) {
+        isMuted = muted
+        player.isMuted = muted
     }
 
     func skip(by delta: Double) {
@@ -285,6 +290,7 @@ final class PlayerViewModel: ObservableObject {
             lastSavedTime = seconds
             if !itemID.isEmpty, duration > 0 {
                 ResumeStore.save(itemID: itemID, seconds: seconds, duration: duration)
+                onProgress?(seconds, duration)
             }
         }
     }
@@ -299,6 +305,9 @@ final class PlayerViewModel: ObservableObject {
             ResumeStore.clear(itemID: itemID)
         }
         lastSavedTime = -100
+        if duration > 0 {
+            onProgress?(duration, duration)
+        }
         onEnded?()
     }
 
@@ -306,6 +315,7 @@ final class PlayerViewModel: ObservableObject {
         guard !itemID.isEmpty, duration > 0, currentTime.isFinite else { return }
         ResumeStore.save(itemID: itemID, seconds: currentTime, duration: duration)
         lastSavedTime = currentTime
+        onProgress?(currentTime, duration)
     }
 
     private func clearObservers() {

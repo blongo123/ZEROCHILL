@@ -22,6 +22,8 @@ protocol SourceAdapter: AnyObject {
     func resolveMedia(for item: MediaItem) async throws -> [ResolvedMedia]
     /// Resolve a pasted page, album or file URL (Bunkr albums, Bunkr files).
     func fetchLink(_ url: String, page: Int) async throws -> SourcePage<MediaItem>
+    /// Creator listing for one category token ("women", "men", "trans_women", "groups", ...).
+    func categoryCreators(category: String, page: Int) async throws -> SourcePage<CreatorItem>
 }
 
 extension SourceAdapter {
@@ -56,6 +58,10 @@ extension SourceAdapter {
     }
 
     func fetchLink(_ url: String, page: Int) async throws -> SourcePage<MediaItem> {
+        throw SourceError.unsupported
+    }
+
+    func categoryCreators(category: String, page: Int) async throws -> SourcePage<CreatorItem> {
         throw SourceError.unsupported
     }
 }

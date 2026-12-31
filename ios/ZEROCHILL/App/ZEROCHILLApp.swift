@@ -1,13 +1,18 @@
 import SwiftUI
 import AVFoundation
+import SwiftData
 
 @main
 struct ZEROCHILLApp: App {
+    private let container: ModelContainer
     @StateObject private var settings = AppSettings()
     @StateObject private var theme = AppTheme()
 
     init() {
         ZEROCHILLApp.configureAudioSession()
+        let container = ZEROCHILLApp.makeContainer()
+        self.container = container
+        LibraryStore.shared.configure(container: container)
     }
 
     var body: some Scene {
@@ -18,6 +23,30 @@ struct ZEROCHILLApp: App {
                 .preferredColorScheme(.dark)
                 .tint(theme.palette.accent)
         }
+        .modelContainer(container)
+    }
+
+    /// Local SwiftData store. Falls back to an in-memory store if the disk store cannot open.
+    static func makeContainer() -> ModelContainer {
+        let schema = Schema([
+            SavedItem.self,
+            HistoryItem.self,
+            MediaCollection.self,
+            CollectionEntry.self,
+            FavoriteCreator.self,
+            DownloadedItem.self,
+            RecentSearch.self,
+            CacheEntry.self
+        ])
+        let disk = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
+        if let container = try? ModelContainer(for: schema, configurations: [disk]) {
+            return container
+        }
+        let memory = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        if let container = try? ModelContainer(for: schema, configurations: [memory]) {
+            return container
+        }
+        fatalError("Unable to create the local ZEROCHILL data store.")
     }
 
     /// Playback continues in the background and in picture-in-picture.

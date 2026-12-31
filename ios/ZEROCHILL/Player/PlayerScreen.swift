@@ -48,6 +48,7 @@ struct PlayerScreen: View {
     @State private var hideTask: Task<Void, Never>?
     @State private var skipFeedback: String?
     @State private var skipFeedbackTask: Task<Void, Never>?
+    @State private var showSave = false
 
     private let speeds: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
 
@@ -69,6 +70,10 @@ struct PlayerScreen: View {
         .ignoresSafeArea()
         .statusBarHidden(true)
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showSave) {
+            MediaSaveSheet(item: request.item)
+                .environmentObject(theme)
+        }
         .task {
             await prepare()
         }
@@ -181,6 +186,13 @@ struct PlayerScreen: View {
                 }
             }
             Spacer(minLength: 0)
+            Button {
+                hideTask?.cancel()
+                showSave = true
+            } label: {
+                controlIcon("bookmark", label: "Save item")
+            }
+            .buttonStyle(.plain)
             if !request.item.sourceName.isEmpty {
                 SourceBadge(text: request.item.sourceName)
             }
@@ -461,6 +473,9 @@ struct PlayerScreen: View {
         let start = startTime ?? ResumeStore.seconds(for: request.item.id)
         model.onEnded = {
             handlePlaybackEnded()
+        }
+        model.onProgress = { seconds, duration in
+            LibraryStore.shared.recordWatch(request.item, position: seconds, duration: duration)
         }
         model.load(
             url: url,

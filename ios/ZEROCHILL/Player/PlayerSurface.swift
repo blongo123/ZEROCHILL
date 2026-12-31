@@ -14,6 +14,7 @@ final class PlayerLayerUIView: UIView {
 struct PlayerSurface: UIViewRepresentable {
     let player: AVPlayer
     let model: PlayerViewModel
+    var allowsPiP: Bool = true
 
     func makeUIView(context: Context) -> PlayerLayerUIView {
         let view = PlayerLayerUIView()
@@ -47,7 +48,7 @@ struct PlayerSurface: UIViewRepresentable {
         func attach(to view: PlayerLayerUIView) {
             let isNewView = self.view !== view
             self.view = view
-            if pipController == nil, AVPictureInPictureController.isPictureInPictureSupported() {
+            if allowsPiP, pipController == nil, AVPictureInPictureController.isPictureInPictureSupported() {
                 view.layoutIfNeeded()
                 let controller = AVPictureInPictureController(playerLayer: view.playerLayer)
                 controller?.delegate = self
