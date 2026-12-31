@@ -310,7 +310,8 @@ final class BunkrSource: SourceAdapter {
                 let jsCDN = Regex.firstMatch("(?is)\\bjsCDN\\s*=\\s*(['\"])(.*?)\\1", in: html, options: [.caseInsensitive, .dotMatchesLineSeparators], group: 2) ?? ""
                 let signRaw = Regex.firstMatch("(?is)\\bsignUrl\\s*=\\s*(['\"])(.*?)\\1", in: html, options: [.caseInsensitive, .dotMatchesLineSeparators], group: 2) ?? config.signUrl
                 let jsCDNClean = jsCDN.replacingOccurrences(of: "\\/", with: "/")
-                if !jsCDNClean.isEmpty, let cdnURL = normalizeURL(jsCDNClean, base: finalURL),
+                if !jsCDNClean.isEmpty, let cdnString = normalizeURL(jsCDNClean, base: finalURL),
+                   let cdnURL = URL(string: cdnString),
                    let signed = await signCDN(cdnURL: cdnURL, signURLRaw: signRaw, origin: pageOrigin, referer: pageString) {
                     add(signed, kind: .video)
                 }

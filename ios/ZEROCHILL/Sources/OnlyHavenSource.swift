@@ -245,10 +245,7 @@ final class OnlyHavenSource: SourceAdapter {
                 let kind: MediaKind = video ? .video : (mediaURL.lowercased().contains(".gif") ? .animated : .image)
                 guard video || isDirectImageURL(mediaURL) else { continue }
                 guard seen.insert(mediaURL).inserted else { continue }
-                var thumbnail = thumbnailURL(from: file)
-                if thumbnail == nil, video {
-                    thumbnail = item.thumbnailURL
-                }
+                let thumbnail = thumbnailURL(from: file)
                 items.append(MediaItem(
                     title: title,
                     thumbnailURL: thumbnail,

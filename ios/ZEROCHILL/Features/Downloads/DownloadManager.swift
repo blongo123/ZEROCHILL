@@ -88,7 +88,7 @@ final class DownloadManager: ObservableObject {
 
     // MARK: - Task descriptions
 
-    static func recordID(from taskDescription: String?) -> String? {
+    nonisolated static func recordID(from taskDescription: String?) -> String? {
         guard let description = taskDescription, !description.isEmpty else { return nil }
         return description.split(separator: "|", maxSplits: 1).first.map(String.init)
     }

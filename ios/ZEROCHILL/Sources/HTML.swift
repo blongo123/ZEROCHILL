@@ -63,13 +63,13 @@ enum HTML {
 enum Regex {
     static func matches(_ pattern: String, in text: String, options: NSRegularExpression.Options = [.caseInsensitive]) -> Bool {
         guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return false }
-        let range = NSRange(text.startIndex, in: text)
+        let range = NSRange(text.startIndex..., in: text)
         return regex.firstMatch(in: text, options: [], range: range) != nil
     }
 
     static func firstMatch(_ pattern: String, in text: String, options: NSRegularExpression.Options = [.caseInsensitive], group: Int = 1) -> String? {
         guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
-        let range = NSRange(text.startIndex, in: text)
+        let range = NSRange(text.startIndex..., in: text)
         guard let match = regex.firstMatch(in: text, options: [], range: range), match.numberOfRanges > group else {
             return nil
         }
@@ -79,7 +79,7 @@ enum Regex {
 
     static func allMatches(_ pattern: String, in text: String, options: NSRegularExpression.Options = [.caseInsensitive], group: Int = 1) -> [String] {
         guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return [] }
-        let range = NSRange(text.startIndex, in: text)
+        let range = NSRange(text.startIndex..., in: text)
         let results = regex.matches(in: text, options: [], range: range)
         return results.compactMap { match in
             guard match.numberOfRanges > group, let swiftRange = Range(match.range(at: group), in: text) else {

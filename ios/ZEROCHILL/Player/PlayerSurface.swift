@@ -33,16 +33,18 @@ struct PlayerSurface: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(model: model)
+        Coordinator(model: model, allowsPiP: allowsPiP)
     }
 
     final class Coordinator: NSObject, AVPictureInPictureControllerDelegate {
         private let model: PlayerViewModel
+        let allowsPiP: Bool
         private weak var view: PlayerLayerUIView?
         private var pipController: AVPictureInPictureController?
 
-        init(model: PlayerViewModel) {
+        init(model: PlayerViewModel, allowsPiP: Bool) {
             self.model = model
+            self.allowsPiP = allowsPiP
         }
 
         func attach(to view: PlayerLayerUIView) {

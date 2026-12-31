@@ -47,7 +47,7 @@ final class Diagnostics: ObservableObject {
         ]
         for pattern in patterns {
             if let regex = try? NSRegularExpression(pattern: pattern) {
-                let range = NSRange(value.startIndex, in: value)
+                let range = NSRange(value.startIndex..., in: value)
                 value = regex.stringByReplacingMatches(in: value, range: range, withTemplate: "$1=[redacted]")
             }
         }

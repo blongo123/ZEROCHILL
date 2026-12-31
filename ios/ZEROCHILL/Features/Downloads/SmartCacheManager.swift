@@ -219,9 +219,9 @@ final class SmartCacheManager: ObservableObject {
             id: entry.itemID,
             title: entry.title,
             thumbnailURL: entry.thumbnailURL,
+            kind: .video,
             sourceID: entry.sourceID,
-            sourceName: "",
-            kind: .video
+            sourceName: ""
         )
     }
 
