@@ -192,22 +192,26 @@ struct RemoteImage: View {
     var contentMode: ContentMode = .fill
 
     var body: some View {
-        AsyncImage(url: url, transaction: Transaction(animation: nil)) { phase in
-            switch phase {
-            case .success(let image):
-                image
-                    .resizable()
-                    .aspectRatio(contentMode: contentMode)
-            case .failure:
-                placeholder(systemImage: "photo")
-            case .empty:
-                ZStack {
-                    Color.white.opacity(0.05)
-                    ProgressView().tint(.white.opacity(0.45))
+        if let url = url {
+            AsyncImage(url: url, transaction: Transaction(animation: nil)) { phase in
+                switch phase {
+                case .success(let image):
+                    image
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                case .failure:
+                    placeholder(systemImage: "photo")
+                case .empty:
+                    ZStack {
+                        Color.white.opacity(0.05)
+                        ProgressView().tint(.white.opacity(0.45))
+                    }
+                @unknown default:
+                    placeholder(systemImage: "photo")
                 }
-            @unknown default:
-                placeholder(systemImage: "photo")
             }
+        } else {
+            placeholder(systemImage: "photo")
         }
     }
 

@@ -6,6 +6,7 @@ enum MoreRoute: Hashable {
     case about
     case sourceDebug
     case smartCache
+    case account
 }
 
 /// More tab: compact two-column menu with settings, safety notice and about.
@@ -22,6 +23,11 @@ struct MoreTab: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     LazyVGrid(columns: columns, spacing: 12) {
+                        NavigationLink(value: MoreRoute.account) {
+                            MoreTile(icon: "person.crop.circle.fill", title: "ZEROCHILL ID", subtitle: "Optional account and profile")
+                        }
+                        .buttonStyle(.plain)
+
                         NavigationLink(value: MoreRoute.settings) {
                             MoreTile(icon: "gearshape.fill", title: "Settings", subtitle: "Search and appearance")
                         }
@@ -78,6 +84,8 @@ struct MoreTab: View {
                     SourceDebugView()
                 case .smartCache:
                     SmartCacheView()
+                case .account:
+                    AccountView()
                 }
             }
         }
