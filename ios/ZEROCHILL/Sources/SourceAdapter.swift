@@ -42,6 +42,8 @@ protocol SourceAdapter: AnyObject {
     var postsPerPage: Int { get }
     /// True when the source filters by tag itself instead of the client filter.
     var handlesTagFilterServerSide: Bool { get }
+    /// How many creator post pages can load at the same time for this source.
+    var pageLoadConcurrency: Int { get }
 }
 
 extension SourceAdapter {
@@ -49,6 +51,7 @@ extension SourceAdapter {
     var imageHeaders: [String: String] { [:] }
     var postsPerPage: Int { 50 }
     var handlesTagFilterServerSide: Bool { false }
+    var pageLoadConcurrency: Int { 1 }
 
     func creatorPosts(creator: CreatorItem, request: PostRequest) async throws -> MediaPostPage {
         let page = try await creatorMedia(creator: creator, page: request.page)

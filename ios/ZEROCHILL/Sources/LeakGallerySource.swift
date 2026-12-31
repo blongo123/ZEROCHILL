@@ -92,6 +92,7 @@ final class LeakGallerySource: SourceAdapter {
 
     var postsPerPage: Int { pageSize }
     var handlesTagFilterServerSide: Bool { true }
+    var pageLoadConcurrency: Int { 2 }
 
     // MARK: - Request helpers
 
@@ -369,6 +370,17 @@ final class LeakGallerySource: SourceAdapter {
             throw SourceError.parsing("LeakGallery creator link")
         }
         let page = max(1, request.page)
+        let wantedTag = PostText.tagKey(request.tag ?? "")
+        if !wantedTag.isEmpty {
+            // The tag API only knows its own tag ids. A tag it does not know
+            // matches no LeakGallery post, so never fall back to all posts.
+            _ = try? await currentToken(username: username)
+            let knownTags = await tokenStore.allTags()
+            let isKnown = knownTags.contains { $0.slug.lowercased() == wantedTag } || Int(wantedTag) != nil
+            if !isKnown {
+                return MediaPostPage(posts: [], hasMore: false, total: 0)
+            }
+        }
         var rows: [[String: Any]]?
 
         if let token = try? await currentToken(username: username) {

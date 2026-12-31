@@ -32,6 +32,7 @@ final class AppSettings: ObservableObject {
         static let smartCacheBatchSize = "zc.settings.smartCacheBatchSize"
         static let activeFeed = "zc.settings.activeFeed"
         static let feedAutoplayMuted = "zc.settings.feedMuted"
+        static let hiddenSources = "zc.settings.hiddenSources"
     }
 
     private let defaults: UserDefaults
@@ -89,6 +90,11 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(feedMuted, forKey: Keys.feedAutoplayMuted) }
     }
 
+    /// Source ids the user turned off. Browsing hides these sources everywhere.
+    @Published var hiddenSourceIDs: Set<String> {
+        didSet { defaults.set(Array(hiddenSourceIDs).sorted(), forKey: Keys.hiddenSources) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         ageConfirmed = defaults.bool(forKey: Keys.ageConfirmed)
@@ -105,7 +111,38 @@ final class AppSettings: ObservableObject {
         smartCacheBatchSize = batch > 0 ? min(max(batch, 4), 30) : 10
         activeFeed = defaults.string(forKey: Keys.activeFeed) ?? FeedKind.chaos.rawValue
         feedMuted = defaults.bool(forKey: Keys.feedAutoplayMuted)
+        hiddenSourceIDs = Set(defaults.stringArray(forKey: Keys.hiddenSources) ?? [])
     }
+
+    func isSourceEnabled(_ id: String) -> Bool {
+        !hiddenSourceIDs.contains(id)
+    }
+
+    /// Turns one source on or off and saves the choice.
+    func setSource(_ id: String, enabled: Bool) {
+        var next = hiddenSourceIDs
+        if enabled {
+            next.remove(id)
+        } else {
+            next.insert(id)
+        }
+        if next != hiddenSourceIDs {
+            hiddenSourceIDs = next
+        }
+    }
+
+    /// Source ids the user turned off, read without an AppSettings instance.
+    static func userHiddenSourceIDs() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: Keys.hiddenSources) ?? [])
+    }
+
+    /// Sources with creator or feed browsing that can be switched on and off.
+    static let sourceChoices: [SourceChoice] = [
+        SourceChoice(id: "pawchive", title: "Pawchive", subtitle: "Creator search, posts and tags"),
+        SourceChoice(id: "onlyhaven", title: "OnlyHaven (cum.st)", subtitle: "Creator search, posts and tags"),
+        SourceChoice(id: "leakgallery", title: "LeakGallery", subtitle: "Creator search, posts, tags and feeds"),
+        SourceChoice(id: "coomerfans", title: "CoomerFans", subtitle: "Creator search and posts")
+    ]
 
     /// Forgets the age gate and onboarding, for testing the first launch.
     func resetOnboarding() {
@@ -116,6 +153,13 @@ final class AppSettings: ObservableObject {
         ageConfirmedAt = 0
         didCompleteOnboarding = false
     }
+}
+
+/// One browsing source the user can turn on or off.
+struct SourceChoice: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let subtitle: String
 }
 
 /// The five ShitTok feeds. Raw values are shared with the Android app.

@@ -7,296 +7,6 @@ struct CreatorTagCount: Identifiable, Hashable {
     let count: Int
 }
 
-/// Paged posts for one creator, loaded from every source the creator was found on.
-/// A page number requests one page from each source (not everything at once), so
-/// the numbered pager under the grid behaves like pawchive.pw and cum.st.
-@MainActor
-final class CreatorPostsStore: ObservableObject {
-    @Published private(set) var posts: [MediaPost] = []
-    @Published private(set) var isLoading = false
-    @Published private(set) var errorMessage: String?
-    @Published private(set) var page = 1
-    @Published private(set) var totalPages = 1
-    @Published private(set) var total: Int?
-    @Published private(set) var hasMore = false
-    @Published private(set) var tagCounts: [String: Int] = [:]
-    @Published private(set) var tagNames: [String: String] = [:]
-    @Published private(set) var seenPostCount = 0
-    @Published private(set) var seenVideoCount = 0
-    @Published private(set) var seenImageCount = 0
-
-    let creator: CreatorItem
-    private var currentRequest = PostRequest()
-    private var hasLoaded = false
-    private var didFetchTagOptions = false
-    private var generation = 0
-    private var seenPostIDs = Set<String>()
-
-    private struct SourceState {
-        let adapter: SourceAdapter
-        let creator: CreatorItem
-    }
-
-    private struct PageResult: Sendable {
-        let index: Int
-        let posts: [MediaPost]
-        let hasMore: Bool
-        let total: Int?
-        let error: String?
-        let perPage: Int
-    }
-
-    private var states: [SourceState] = []
-
-    init(creator: CreatorItem, registry: SourceRegistry = .shared) {
-        self.creator = creator
-        var built: [SourceState] = []
-        for variant in creator.sourceVariants {
-            if let adapter = registry.adapter(id: variant.sourceID) {
-                built.append(SourceState(adapter: adapter, creator: variant))
-            }
-        }
-        self.states = built
-    }
-
-    var sourceNames: [String] { creator.sourceNames }
-
-    /// Total posts per page across all active sources.
-    var pageCapacity: Int {
-        max(1, states.reduce(0) { $0 + max(1, $1.adapter.postsPerPage) })
-    }
-
-    /// Every tag seen so far (plus source-provided tag names), most used first.
-    var tagList: [CreatorTagCount] {
-        tagCounts.keys.compactMap { key -> CreatorTagCount? in
-            guard let name = tagNames[key], !name.isEmpty else { return nil }
-            return CreatorTagCount(id: key, tag: name, count: tagCounts[key] ?? 0)
-        }
-        .sorted { lhs, rhs in
-            if lhs.count != rhs.count { return lhs.count > rhs.count }
-            return lhs.tag.localizedCaseInsensitiveCompare(rhs.tag) == .orderedAscending
-        }
-    }
-
-    func headers(for post: MediaPost) -> [String: String] {
-        states.first(where: { $0.adapter.id == post.sourceID })?.adapter.imageHeaders ?? [:]
-    }
-
-    func loadIfNeeded() async {
-        guard !hasLoaded, !isLoading else { return }
-        await fetch(request: currentRequest)
-    }
-
-    /// Applies new search/filter/sort/tag values from page 1.
-    func apply(request newRequest: PostRequest) async {
-        var normalized = newRequest
-        normalized.page = max(1, normalized.page)
-        if hasLoaded && normalized == currentRequest && !posts.isEmpty { return }
-        currentRequest = normalized
-        await fetch(request: normalized)
-    }
-
-    func goTo(page number: Int) async {
-        var updated = currentRequest
-        updated.page = max(1, number)
-        guard updated != currentRequest || posts.isEmpty else { return }
-        currentRequest = updated
-        await fetch(request: updated)
-    }
-
-    func reload() async {
-        hasLoaded = false
-        tagCounts = [:]
-        tagNames = [:]
-        seenPostIDs = []
-        seenPostCount = 0
-        seenVideoCount = 0
-        seenImageCount = 0
-        total = nil
-        totalPages = 1
-        page = 1
-        await fetch(request: currentRequest)
-    }
-
-    private func fetch(request: PostRequest) async {
-        generation += 1
-        let started = generation
-        guard !states.isEmpty else {
-            errorMessage = "The source for this creator is not available."
-            posts = []
-            isLoading = false
-            return
-        }
-        isLoading = true
-        errorMessage = nil
-        defer { if generation == started { isLoading = false } }
-        let jobs = states
-        var results: [PageResult] = []
-        await withTaskGroup(of: PageResult.self) { group in
-            for (index, state) in jobs.enumerated() {
-                let adapter = state.adapter
-                let creator = state.creator
-                let req = request
-                group.addTask {
-                    await CreatorPostsStore.loadPage(index: index, adapter: adapter, creator: creator, request: req)
-                }
-            }
-            for await result in group { results.append(result) }
-        }
-        guard generation == started else { return }
-        results.sort { $0.index < $1.index }
-
-        var buckets: [[MediaPost]] = []
-        var anyMore = false
-        var everySourceHasTotal = true
-        var hasAnyTotal = false
-        var totalSum = 0
-        var maxPages = 1
-        var successCount = 0
-        var lastError: String?
-
-        for result in results {
-            let state = jobs[result.index]
-            if let error = result.error { lastError = error }
-            if result.error == nil { successCount += 1 }
-
-            // Count stats and tags from the raw source posts, once per post.
-            for post in result.posts {
-                guard seenPostIDs.insert(post.id).inserted else { continue }
-                seenPostCount += 1
-                if post.hasVideo { seenVideoCount += 1 }
-                if post.hasImage { seenImageCount += 1 }
-                for tag in post.allTags {
-                    let key = PostText.tagKey(tag)
-                    guard !key.isEmpty else { continue }
-                    var display = tag.trimmingCharacters(in: .whitespacesAndNewlines)
-                    while display.hasPrefix("#") { display.removeFirst() }
-                    if tagNames[key] == nil { tagNames[key] = display }
-                    tagCounts[key, default: 0] += 1
-                }
-            }
-
-            // Sources that filter by tag themselves (LeakGallery) skip the client tag check.
-            let filtered = PostQuery.apply(
-                result.posts,
-                request: request,
-                serverTagsHandled: state.adapter.handlesTagFilterServerSide
-            )
-            if !filtered.isEmpty { buckets.append(filtered) }
-            anyMore = anyMore || result.hasMore
-
-            if let sourceTotal = result.total {
-                hasAnyTotal = true
-                totalSum += sourceTotal
-                let perPage = max(1, result.perPage)
-                maxPages = max(maxPages, max(1, Int(ceil(Double(sourceTotal) / Double(perPage)))))
-            } else {
-                everySourceHasTotal = false
-                if result.hasMore {
-                    maxPages = max(maxPages, request.page + 1)
-                } else if result.error == nil {
-                    maxPages = max(maxPages, request.page)
-                }
-            }
-        }
-
-        let merged = CreatorPostsStore.roundRobin(buckets)
-        var seen = Set<String>()
-        posts = merged.filter { seen.insert($0.id).inserted }
-        page = request.page
-        hasMore = anyMore
-        total = (everySourceHasTotal && hasAnyTotal) ? totalSum : nil
-        if total != nil {
-            totalPages = max(1, maxPages)
-        } else if anyMore {
-            totalPages = max(maxPages, request.page + 1)
-        } else if posts.isEmpty, request.page > 1 {
-            totalPages = max(1, request.page - 1)
-        } else {
-            totalPages = max(1, max(maxPages, request.page))
-        }
-        hasLoaded = true
-        if posts.isEmpty, successCount == 0, let error = lastError {
-            errorMessage = error
-        }
-
-        // Tag names offered by the source itself (for example LeakGallery tags).
-        if !didFetchTagOptions, request.page == 1, request.normalizedQuery.isEmpty {
-            didFetchTagOptions = true
-            for state in jobs {
-                guard let options = try? await state.adapter.creatorTagOptions(creator: state.creator) else { continue }
-                guard generation == started else { return }
-                for option in options {
-                    let key = PostText.tagKey(option)
-                    guard !key.isEmpty else { continue }
-                    if tagNames[key] == nil { tagNames[key] = option }
-                    if tagCounts[key] == nil { tagCounts[key] = 0 }
-                }
-            }
-        }
-    }
-
-    private nonisolated static func loadPage(
-        index: Int,
-        adapter: SourceAdapter,
-        creator: CreatorItem,
-        request: PostRequest
-    ) async -> PageResult {
-        do {
-            let result = try await adapter.creatorPosts(creator: creator, request: request)
-            return PageResult(
-                index: index,
-                posts: result.posts,
-                hasMore: result.hasMore,
-                total: result.total,
-                error: nil,
-                perPage: adapter.postsPerPage
-            )
-        } catch let error as SourceError {
-            if case .unsupported = error {
-                return PageResult(index: index, posts: [], hasMore: false, total: nil, error: nil, perPage: adapter.postsPerPage)
-            }
-            if case .disabled = error {
-                return PageResult(index: index, posts: [], hasMore: false, total: nil, error: nil, perPage: adapter.postsPerPage)
-            }
-            return PageResult(
-                index: index,
-                posts: [],
-                hasMore: false,
-                total: nil,
-                error: "\(adapter.displayName): \(error.localizedDescription)",
-                perPage: adapter.postsPerPage
-            )
-        } catch is CancellationError {
-            return PageResult(index: index, posts: [], hasMore: false, total: nil, error: nil, perPage: adapter.postsPerPage)
-        } catch {
-            return PageResult(
-                index: index,
-                posts: [],
-                hasMore: false,
-                total: nil,
-                error: "\(adapter.displayName): \(error.localizedDescription)",
-                perPage: adapter.postsPerPage
-            )
-        }
-    }
-
-    /// Mixes pages from all sources so posts from every source appear together.
-    private nonisolated static func roundRobin(_ groups: [[MediaPost]]) -> [MediaPost] {
-        var queues = groups
-        var result: [MediaPost] = []
-        var progress = true
-        while progress {
-            progress = false
-            for index in queues.indices where !queues[index].isEmpty {
-                result.append(queues[index].removeFirst())
-                progress = true
-            }
-        }
-        return result
-    }
-}
-
 /// Creator page: profile stats, Posts/Tags tabs, search, cum.st-style Filters and
 /// Sort by sheet, numbered pagination, grid/list layouts and the post page.
 @MainActor
@@ -394,6 +104,9 @@ struct CreatorGalleryView: View {
         .onChange(of: request) { _, newValue in
             Task { await store.apply(request: newValue) }
         }
+        .onChange(of: settings.hiddenSourceIDs) { _, _ in
+            Task { await store.sourcesDidChange() }
+        }
         .sheet(isPresented: $showFilters) {
             PostFilterSheet(request: $request, tagOptions: store.tagList.map { $0.tag })
                 .presentationDetents([.large])
@@ -417,11 +130,11 @@ struct CreatorGalleryView: View {
                         .font(theme.font(size: 19, weight: .bold))
                         .foregroundStyle(theme.palette.textPrimary)
                         .lineLimit(2)
-                    Text(creator.sourceNames.joined(separator: " · "))
+                    Text(store.sourceNames.isEmpty ? "No sources turned on" : store.sourceNames.joined(separator: " · "))
                         .font(theme.font(size: 12, weight: .semibold))
                         .foregroundStyle(theme.palette.accent)
                         .lineLimit(2)
-                    Text(store.isLoading ? "Loading posts…" : "Browse posts by page, search, filter and tag")
+                    Text(store.isLoading ? "Loading all posts…" : "Browse posts by page, search, filter and tag")
                         .font(theme.font(size: 11))
                         .foregroundStyle(theme.palette.textMuted)
                         .lineLimit(1)
@@ -463,8 +176,13 @@ struct CreatorGalleryView: View {
         store.tagList.filter { $0.count > 0 }.count
     }
 
+    /// True when no source of this creator is turned off, so source counts are valid.
+    private var showsAllSources: Bool {
+        !store.sourceNames.isEmpty && store.sourceNames.count >= creator.sourceNames.count
+    }
+
     private var postStat: String {
-        if let explicit = creator.postCount { return explicit.formatted() }
+        if showsAllSources, let explicit = creator.postCount { return explicit.formatted() }
         if let total = store.total { return total.formatted() }
         if store.seenPostCount > 0 {
             return store.hasMore ? "\(store.seenPostCount.formatted())+" : store.seenPostCount.formatted()
@@ -473,12 +191,12 @@ struct CreatorGalleryView: View {
     }
 
     private var videoStat: String {
-        if let explicit = creator.videoCount { return explicit.formatted() }
+        if showsAllSources, let explicit = creator.videoCount { return explicit.formatted() }
         return store.seenVideoCount.formatted()
     }
 
     private var imageStat: String {
-        if let explicit = creator.imageCount { return explicit.formatted() }
+        if showsAllSources, let explicit = creator.imageCount { return explicit.formatted() }
         return store.seenImageCount.formatted()
     }
 
@@ -674,7 +392,7 @@ struct CreatorGalleryView: View {
     }
 
     private var summaryText: String {
-        if store.isLoading && store.posts.isEmpty { return "Loading posts…" }
+        if store.isLoading && store.posts.isEmpty { return "Loading all posts…" }
         guard !store.posts.isEmpty else {
             return store.page > 1 ? "No posts on page \(store.page)" : "No posts"
         }
@@ -694,7 +412,7 @@ struct CreatorGalleryView: View {
     @ViewBuilder private var postsContent: some View {
         if store.posts.isEmpty {
             if store.isLoading {
-                LoadingStateView(message: "Loading posts…")
+                LoadingStateView(message: "Loading all posts…")
             } else if let error = store.errorMessage {
                 StateMessageView(
                     icon: "photo.on.rectangle.angled",
@@ -821,7 +539,7 @@ struct CreatorGalleryView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .glassSurface(16)
 
-                Text("Tap a tag to see the creator's posts with that tag. Counts cover the posts loaded so far.")
+                Text("Tap a tag to see the creator's posts with that tag. Counts cover all posts from the active sources.")
                     .font(theme.font(size: 11))
                     .foregroundStyle(theme.palette.textMuted)
                     .padding(.horizontal, 2)

@@ -119,14 +119,22 @@ archive in Xcode with your team and install over the cable. The profile lasts on
 - **Home (ShitTok)**: 5 paged feeds (Chaos, Straight, Gay, Trans, Groups). Chaos mixes listing
   feeds; the other four use OnlyHaven category creators and their recent posts. Preloads the next
   item, remembers the position per feed, records history progress, mute and favorite buttons.
-- **OnlyFap**: category creator shelves, creator search, favorite creators.
+- **OnlyFap**: category creator shelves, creator search, favorite creators, and a Sources
+  button in the top bar to turn Pawchive, OnlyHaven, LeakGallery and CoomerFans on or off
+  (the same switches are in More → Settings → Sources). The choice is saved in UserDefaults
+  and also hides turned-off sources from Spotlight, feeds and creator pages.
 - **Creator pages (pawchive.pw / cum.st style)**: profile header with avatar, sources and stats
   (posts, videos, images, tags), Posts | Tags tabs, Search posts field, filter icon that opens
   the Sort by + Filters sheet (Type: All / Photos / Videos / Audio / Text / Non-text; video
   length range slider 0s–2h+ with Min/Max Any; Exact match; tag choice), Reset / Show, grid or
-  list layout, "Showing X–Y of Z" line and a numbered pager (`‹ 1 2 3 … N › »`). Each page loads
-  one page per source (Pawchive 50, OnlyHaven 50, LeakGallery 40, CoomerFans 30 posts; all
-  sources merged round-robin for a merged creator) instead of loading everything at once.
+  list layout, "Showing X–Y of Z" line and a numbered pager (`‹ 1 2 3 … N › »`). The creator's
+  posts are collected once from every active source the creator was found on (up to 200
+  source pages per source), merged, then filtered and sorted as one list. The sorted list is
+  split into fixed pages of 50 posts, so sorting by video length, most recent, oldest, import
+  date, popular or attachments continues in order across all pages (longest first on page 1,
+  then the next longest on page 2, and so on). The same applies to every media type: posts
+  without a length or popularity value go last for those sorts. Tag counts, type, length,
+  search and tags all use the full list, not only the page on screen.
 - **Post page and tags**: tapping a post opens its post page with Previous / Next, media pager
   (images load inline; videos and audio show a poster with a play button and never autoplay),
   transport bar, date + aspect ratio + attachment count, Bookmark, creator line, linkable
@@ -172,10 +180,15 @@ archive in Xcode with your team and install over the cable. The profile lasts on
   once and then cached for 5 minutes in memory and on disk. Pawchive's API gives no thumbnail
   for video or audio files, so those cards show a title card in the grid (the post page still
   plays them).
-- Pawchive and OnlyHaven ignore tag parameters on creator posts, so a tag filter collects
-  matching posts across up to 8 listing pages (tag + search only); type and video-length
-  filters are then applied to each page. LeakGallery tags, type and sort are filtered by its
-  API, and tag counts only include posts loaded so far.
+- Creator pages and tag pages load all source pages before showing the merged list. Opening
+  a creator with a long history can take several seconds (up to 200 pages per source; 50
+  posts per Pawchive/OnlyHaven page, 40 per LeakGallery page, 30 per CoomerFans page).
+  Pawchive and OnlyHaven ignore tag parameters on creator posts, so tags, search, type,
+  length and sorting are applied by the app over the loaded posts. LeakGallery tags come from
+  its own tag API; a tag LeakGallery does not know shows no LeakGallery posts. OnlyHaven and
+  LeakGallery posts carry a length; Pawchive files have no length value in the API, so video
+  length sorting places Pawchive posts last. Pawchive, CoomerFans and LeakGallery post rows
+  have no popularity value, so Most popular places them last after OnlyHaven posts.
 - The in-app browser is a WKWebView; sites that block embedded browsers or need a login may
   still refuse to load. LeakGallery post pages (`/{user}/{slug}-{id}`) refused the authoring
   machine with HTTP 403, so LeakGallery posts open with the data from the profile API and the

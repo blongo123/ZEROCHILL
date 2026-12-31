@@ -28,6 +28,7 @@ struct SettingsView: View {
             "system font rounded typography",
             "text size compact standard large readability",
             "gallery columns grid onlyfap library",
+            "sources pawchive onlyhaven leakgallery coomerfans cum.st",
             "autoplay feeds shittok",
             "preload next feed items",
             "gallery sound video audio",
@@ -46,6 +47,9 @@ struct SettingsView: View {
                 }
                 if matches("gallery columns grid onlyfap library autoplay feeds shittok preload next feed items gallery sound video audio") {
                     contentSection
+                }
+                if matches("sources pawchive onlyhaven leakgallery coomerfans cum.st") {
+                    sourcesSection
                 }
                 if matches("downloads wifi cellular") {
                     downloadsSection
@@ -253,6 +257,20 @@ struct SettingsView: View {
                 }
             }
             .glassSurface(20)
+        }
+    }
+
+    // MARK: - Sources
+
+    private var sourcesSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionTitle(title: "Sources", subtitle: "Turn sources on or off everywhere")
+            SourceToggleList()
+            Text("Turned-off sources are hidden in OnlyFap, Spotlight, feeds and creator pages.")
+                .font(theme.font(size: 11))
+                .foregroundStyle(theme.palette.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 2)
         }
     }
 

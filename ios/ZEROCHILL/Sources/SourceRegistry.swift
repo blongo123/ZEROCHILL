@@ -34,9 +34,15 @@ final class SourceRegistry: ObservableObject {
         adapters = list
     }
 
-    /// Enabled adapters only, in registration order.
+    /// Enabled adapters that the user has not turned off, in registration order.
     var enabledAdapters: [SourceAdapter] {
-        adapters.filter { $0.isEnabled }
+        let hidden = AppSettings.userHiddenSourceIDs()
+        return adapters.filter { $0.isEnabled && !hidden.contains($0.id) }
+    }
+
+    /// Adapter for browsing when it is enabled and not turned off by the user.
+    func visibleAdapter(id: String) -> SourceAdapter? {
+        enabledAdapters.first { $0.id == id }
     }
 
     func adapter(id: String) -> SourceAdapter? {

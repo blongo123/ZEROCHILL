@@ -48,6 +48,7 @@ final class PawchiveSource: SourceAdapter {
     }
 
     var postsPerPage: Int { max(10, min(config.pageSize, 60)) }
+    var pageLoadConcurrency: Int { 2 }
 
     // MARK: - Request helpers
 

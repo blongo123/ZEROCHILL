@@ -4,10 +4,12 @@ import SwiftUI
 @MainActor
 struct OnlyFapTab: View {
     @EnvironmentObject private var theme: AppTheme
+    @EnvironmentObject private var settings: AppSettings
     @StateObject private var store = OnlyFapStore()
     @State private var searchText = ""
     @State private var openCreator: CreatorItem?
     @State private var searchTask: Task<Void, Never>?
+    @State private var showSources = false
 
     private var trimmedSearch: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -41,7 +43,61 @@ struct OnlyFapTab: View {
             .navigationDestination(item: $openCreator) { creator in
                 CreatorGalleryView(creator: creator)
             }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showSources = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .foregroundStyle(theme.palette.textPrimary)
+                    }
+                    .accessibilityLabel("Choose sources")
+                }
+            }
+            .onChange(of: settings.hiddenSourceIDs) { _, _ in
+                Task {
+                    await store.reload()
+                    store.refreshFavorites()
+                    if trimmedSearch.count >= 2 {
+                        await store.search(query: trimmedSearch)
+                    }
+                }
+            }
+            .sheet(isPresented: $showSources) {
+                sourcesSheet
+            }
         }
+    }
+
+    private var sourcesSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Turn off a source to hide its creators, posts and feeds. Turned-off sources are skipped everywhere.")
+                        .font(theme.font(size: 12))
+                        .foregroundStyle(theme.palette.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    SourceToggleList()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 24)
+            }
+            .scrollIndicators(.hidden)
+            .background(theme.palette.background.ignoresSafeArea())
+            .navigationTitle("Sources")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { showSources = false }
+                        .font(theme.font(size: 15, weight: .semibold))
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .environmentObject(theme)
+        .environmentObject(settings)
     }
 
     @ViewBuilder

@@ -48,7 +48,7 @@ final class OnlyFapStore: ObservableObject {
         let adapters = registry.enabledAdapters.filter { $0.capabilities.creatorSearch && $0.capabilities.galleries }
         let featuredAdapters = adapters.filter { $0.capabilities.featuredShelf }
         guard !adapters.isEmpty else {
-            errorMessage = "No enabled source provides creator categories."
+            errorMessage = "No source is available for creators. Turn a source on in Sources."
             shelves = []
             return
         }
