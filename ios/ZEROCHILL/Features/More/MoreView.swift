@@ -5,6 +5,7 @@ enum MoreRoute: Hashable {
     case notice
     case about
     case sourceDebug
+    case smartCache
 }
 
 /// More tab: compact two-column menu with settings, safety notice and about.
@@ -33,6 +34,11 @@ struct MoreTab: View {
 
                         NavigationLink(value: MoreRoute.about) {
                             MoreTile(icon: "info.circle.fill", title: "About", subtitle: "Version and notices")
+                        }
+                        .buttonStyle(.plain)
+
+                        NavigationLink(value: MoreRoute.smartCache) {
+                            MoreTile(icon: "bolt.fill", title: "Smart Cache", subtitle: "Pre-fetch favorites and history")
                         }
                         .buttonStyle(.plain)
 
@@ -70,6 +76,8 @@ struct MoreTab: View {
                     AboutView()
                 case .sourceDebug:
                     SourceDebugView()
+                case .smartCache:
+                    SmartCacheView()
                 }
             }
         }
