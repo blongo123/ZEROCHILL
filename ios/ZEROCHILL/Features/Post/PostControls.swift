@@ -451,7 +451,7 @@ struct PostFilterSheet: View {
                 }
                 ForEach(allTags, id: \.self) { tag in
                     ZChip(title: "#" + tag, isSelected: tagKey(draft.tag) == PostText.tagKey(tag)) {
-                        draft.tag = PostText.tagKey(draft.tag) == PostText.tagKey(tag) ? nil : tag
+                        draft.tag = tagKey(draft.tag) == PostText.tagKey(tag) ? nil : tag
                     }
                 }
             }
