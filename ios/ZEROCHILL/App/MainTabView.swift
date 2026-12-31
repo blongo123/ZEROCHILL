@@ -43,15 +43,20 @@ struct MainTabView: View {
     @State private var visited: Set<AppTab> = [.home]
 
     var body: some View {
-        ZStack {
-            tabRoot(.home) { HomeTab() }
-            tabRoot(.shows) { ShowsTab() }
-            tabRoot(.onlyfap) { OnlyFapTab() }
-            tabRoot(.spotlight) { SpotlightTab() }
-            tabRoot(.library) { LibraryTab() }
-            tabRoot(.more) { MoreTab() }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        // The page content and the tab bar are stacked, not overlaid.
+        // This keeps the bar below the last item on every page, so nothing
+        // is hidden behind it and no extra bottom inset is needed.
+        VStack(spacing: 0) {
+            ZStack {
+                tabRoot(.home) { HomeTab() }
+                tabRoot(.shows) { ShowsTab() }
+                tabRoot(.onlyfap) { OnlyFapTab() }
+                tabRoot(.spotlight) { SpotlightTab() }
+                tabRoot(.library) { LibraryTab() }
+                tabRoot(.more) { MoreTab() }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
             tabBar
         }
         .background(theme.palette.background.ignoresSafeArea())
@@ -103,6 +108,7 @@ struct MainTabView: View {
         .glassSurface(26)
         .frame(maxWidth: sizeClass == .regular ? 620 : .infinity)
         .padding(.horizontal, 10)
+        .padding(.top, 2)
         .padding(.bottom, 4)
     }
 
