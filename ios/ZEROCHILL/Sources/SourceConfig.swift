@@ -38,6 +38,8 @@ struct SourceConfig: Codable {
         var kaotic: WebVideo
         var onlyhaven: OnlyHaven
         var baddiehub: BaddieHub
+        var pawchive: Pawchive
+        var leakgallery: LeakGallery
     }
 
     struct Fapello: Codable {
@@ -224,6 +226,32 @@ struct SourceConfig: Codable {
             var playableVideo: String
         }
     }
+
+    struct Pawchive: Codable {
+        var enabled: Bool
+        var baseUrl: String
+        var apiBaseUrl: String
+        var fileBaseUrl: String
+        var thumbnailBaseUrl: String
+        var userAgent: String
+        var requestHeaders: [String: String]
+        var requestTimeoutMs: Int
+        var retryCount: Int
+        var pageSize: Int
+        var catalogMaxAgeSeconds: Int
+    }
+
+    struct LeakGallery: Codable {
+        var enabled: Bool
+        var baseUrl: String
+        var apiBaseUrl: String
+        var cdnBaseUrl: String
+        var userAgent: String
+        var requestHeaders: [String: String]
+        var refererOverride: String
+        var requestTimeoutMs: Int
+        var retryCount: Int
+    }
 }
 
 // MARK: - Loading and validation
@@ -306,6 +334,8 @@ extension SourceConfig {
         try Self.validateWebVideo(sources.kaotic, field: "sources.kaotic")
         try Self.validateOnlyHaven(sources.onlyhaven)
         try Self.validateBaddieHub(sources.baddiehub)
+        try Self.validatePawchive(sources.pawchive)
+        try Self.validateLeakGallery(sources.leakgallery)
     }
 
     private static func validateFapello(_ value: Fapello) throws {
@@ -460,6 +490,36 @@ extension SourceConfig {
         try checkSelector(value.selectors.cardLinks, "\(p).selectors.cardLinks")
         try checkSelector(value.selectors.playableFrame, "\(p).selectors.playableFrame")
         try checkSelector(value.selectors.playableVideo, "\(p).selectors.playableVideo")
+    }
+
+    private static func validatePawchive(_ value: Pawchive) throws {
+        let p = "sources.pawchive"
+        try checkHttpsBase(value.baseUrl, "\(p).baseUrl")
+        try checkHttpsBase(value.apiBaseUrl, "\(p).apiBaseUrl")
+        try checkHttpsBase(value.fileBaseUrl, "\(p).fileBaseUrl")
+        try checkHttpsBase(value.thumbnailBaseUrl, "\(p).thumbnailBaseUrl")
+        try checkUserAgent(value.userAgent, "\(p).userAgent")
+        try checkHeaders(value.requestHeaders, "\(p).requestHeaders")
+        try checkTimeout(value.requestTimeoutMs, "\(p).requestTimeoutMs")
+        try checkRetry(value.retryCount, "\(p).retryCount")
+        guard value.pageSize >= 10, value.pageSize <= 60 else {
+            throw SourceConfigError(message: "\(p).pageSize must be between 10 and 60.")
+        }
+        guard value.catalogMaxAgeSeconds >= 60, value.catalogMaxAgeSeconds <= 86400 else {
+            throw SourceConfigError(message: "\(p).catalogMaxAgeSeconds must be between 60 and 86400.")
+        }
+    }
+
+    private static func validateLeakGallery(_ value: LeakGallery) throws {
+        let p = "sources.leakgallery"
+        try checkHttpsBase(value.baseUrl, "\(p).baseUrl")
+        try checkHttpsBase(value.apiBaseUrl, "\(p).apiBaseUrl")
+        try checkHttpsBase(value.cdnBaseUrl, "\(p).cdnBaseUrl")
+        try checkUserAgent(value.userAgent, "\(p).userAgent")
+        try checkHeaders(value.requestHeaders, "\(p).requestHeaders")
+        try checkOptionalHttps(value.refererOverride, "\(p).refererOverride")
+        try checkTimeout(value.requestTimeoutMs, "\(p).requestTimeoutMs")
+        try checkRetry(value.retryCount, "\(p).retryCount")
     }
 
     // MARK: Validation helpers

@@ -22,6 +22,8 @@ SOURCE_STRUCT = {
     "kaotic": "WebVideo",
     "onlyhaven": "OnlyHaven",
     "baddiehub": "BaddieHub",
+    "pawchive": "Pawchive",
+    "leakgallery": "LeakGallery",
 }
 
 DICT_FIELDS = {"requestHeaders", "ajaxHeaders", "categoryValues"}

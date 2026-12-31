@@ -198,7 +198,7 @@ final class OnlyHavenSource: SourceAdapter {
             guard seen.insert(pageURL).inserted else { continue }
             result.append(CreatorItem(
                 name: name,
-                avatarURL: normalizeURL(avatarRaw, base: baseURL),
+                avatarURL: normalizeURL(avatarRaw, base: baseURL) ?? avatarURL(service: service, id: creatorID),
                 pageURL: pageURL,
                 sourceID: id,
                 sourceName: displayName,
@@ -264,7 +264,20 @@ final class OnlyHavenSource: SourceAdapter {
     }
 
     private func mediaURL(from file: [String: Any]) -> String? {
-        let raw = firstString(file, ["url", "src", "path", "file", "filename", "link", "source"])
+        let direct = firstString(file, ["url", "src"])
+        let lowerDirect = direct.lowercased()
+        if lowerDirect.hasPrefix("https://") || lowerDirect.hasPrefix("http://") {
+            return direct
+        }
+        // Current OnlyHaven API: attachments identify media by storageKey/sha256
+        // plus a list of variants such as "original.mp4" or "original.jpg".
+        let key = storageKey(from: file)
+        if !key.isEmpty {
+            let variant = preferredVariant(from: file)
+            let base = config.mediaBaseUrl.hasSuffix("/") ? config.mediaBaseUrl : config.mediaBaseUrl + "/"
+            return base + key + "/" + variant
+        }
+        let raw = firstString(file, ["path", "file", "filename", "link", "source"])
         if let resolved = resolveMediaPath(raw) { return resolved }
         if let variants = file["variants"] as? [Any] {
             for variant in variants {
@@ -278,9 +291,57 @@ final class OnlyHavenSource: SourceAdapter {
 
     private func thumbnailURL(from file: [String: Any]) -> String? {
         let raw = firstString(file, ["thumbnail", "thumb", "preview", "poster", "image", "screenshot", "thumbnailUrl", "thumbnail_url"])
-        guard !raw.isEmpty else { return nil }
-        if let absolute = normalizeURL(raw, base: URL(string: config.imageBaseUrl)) { return absolute }
-        return nil
+        if !raw.isEmpty, let absolute = normalizeURL(raw, base: URL(string: config.imageBaseUrl)) { return absolute }
+        let key = storageKey(from: file)
+        guard !key.isEmpty else { return nil }
+        let base = config.imageBaseUrl.hasSuffix("/") ? config.imageBaseUrl : config.imageBaseUrl + "/"
+        return base + "thumbnail/" + key + "/preview.webp"
+    }
+
+    private func storageKey(from file: [String: Any]) -> String {
+        var key = firstString(file, ["storageKey", "storage_key", "sha256", "id"])
+        if key.isEmpty {
+            let path = firstString(file, ["path"])
+            if path.range(of: "^[0-9a-fA-F]{16,}$", options: .regularExpression) != nil { key = path }
+        }
+        while key.hasPrefix("/") { key.removeFirst() }
+        while key.hasSuffix("/") { key.removeLast() }
+        return key
+    }
+
+    private func preferredVariant(from file: [String: Any]) -> String {
+        var first = ""
+        if let variants = file["variants"] as? [Any] {
+            for variant in variants {
+                var name = ""
+                if let dict = variant as? [String: Any] {
+                    name = firstString(dict, ["name", "path", "filename", "url"])
+                } else if let text = variant as? String {
+                    name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                guard !name.isEmpty else { continue }
+                let cleaned = name.split(separator: "/").last.map(String.init) ?? name
+                if first.isEmpty { first = cleaned }
+                if cleaned.lowercased().contains("original") { return cleaned }
+            }
+        }
+        if !first.isEmpty { return first }
+        let filename = firstString(file, ["name", "originalFilename", "filename"])
+        let ext = fileExtension(of: filename)
+        return "original." + (ext.isEmpty ? "jpg" : ext)
+    }
+
+    private func fileExtension(of name: String) -> String {
+        var value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let query = value.firstIndex(of: "?") { value = String(value[..<query]) }
+        guard let dot = value.lastIndex(of: ".") else { return "" }
+        let ext = value[value.index(after: dot)...].lowercased()
+        return ["jpg", "jpeg", "png", "webp", "gif", "avif", "mp4", "webm", "m4v", "mov"].contains(ext) ? ext : ""
+    }
+
+    private func avatarURL(service: String, id: String) -> String? {
+        let base = config.imageBaseUrl.hasSuffix("/") ? config.imageBaseUrl : config.imageBaseUrl + "/"
+        return base + "creator/" + service + "/" + id + "/avatar.webp"
     }
 
     private func resolveMediaPath(_ raw: String) -> String? {

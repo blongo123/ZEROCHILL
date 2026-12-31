@@ -160,25 +160,28 @@ final class FeedStore: ObservableObject {
             throw SourceError.empty("No enabled source provides feed listings.")
         }
         let kinds: [ListKind] = [.hot, .latest, .popular]
-        var buckets: [[MediaItem]] = []
-        var lastError: Error?
-        for (offset, adapter) in adapters.enumerated() {
-            if Task.isCancelled { return [] }
-            let kind = kinds[((page - 1) + offset) % kinds.count]
-            do {
-                let result = try await adapter.listMedia(kind: kind, page: page)
-                if !result.items.isEmpty {
-                    buckets.append(result.items)
+        // All feed sources load at the same time so one slow source does not hold the page.
+        var bucketsByIndex: [Int: [MediaItem]] = [:]
+        var errorsByIndex: [Int: SourceError] = [:]
+        await withTaskGroup(of: (Int, [MediaItem], SourceError?).self) { group in
+            for (offset, adapter) in adapters.enumerated() {
+                let kind = kinds[((page - 1) + offset) % kinds.count]
+                group.addTask {
+                    let loaded = await FeedStore.loadList(adapter: adapter, kind: kind, page: page)
+                    return (offset, loaded.items, loaded.error)
                 }
-            } catch let error as SourceError {
-                if case .unsupported = error { continue }
-                lastError = error
-            } catch {
-                lastError = error
+            }
+            for await result in group {
+                if !result.1.isEmpty { bucketsByIndex[result.0] = result.1 }
+                if let error = result.2 { errorsByIndex[result.0] = error }
             }
         }
-        let mixed = roundRobin(buckets)
-        if mixed.isEmpty, let error = lastError { throw error }
+        var buckets: [[MediaItem]] = []
+        for index in adapters.indices {
+            if let items = bucketsByIndex[index] { buckets.append(items) }
+        }
+        let mixed = FeedStore.roundRobin(buckets)
+        if mixed.isEmpty, let error = errorsByIndex.values.first { throw error }
         // Group by creator so the same creator does not repeat back to back.
         var byCreator: [String: [MediaItem]] = [:]
         var order: [String] = []
@@ -210,39 +213,74 @@ final class FeedStore: ObservableObject {
         guard !adapters.isEmpty else {
             throw SourceError.empty("This feed needs a source with creator categories. No enabled source provides one.")
         }
-        var collected: [MediaItem] = []
-        var lastError: Error?
-        for adapter in adapters {
-            if Task.isCancelled { return [] }
-            do {
-                let creatorsPage = try await adapter.categoryCreators(category: feed.categoryToken, page: page)
-                if creatorsPage.items.isEmpty { continue }
-                var postsByCreator: [[MediaItem]] = []
-                for creator in creatorsPage.items.prefix(10) {
-                    if Task.isCancelled { return [] }
-                    do {
-                        let mediaPage = try await adapter.creatorMedia(creator: creator, page: 1)
-                        let videos = mediaPage.items.filter { $0.kind == .video }
-                        if !videos.isEmpty {
-                            postsByCreator.append(Array(videos.prefix(6)))
-                        }
-                    } catch {
-                        continue
-                    }
+        let token = feed.categoryToken
+        // Category creators and their first pages load at the same time.
+        var results: [Int: [MediaItem]] = [:]
+        var errors: [Int: SourceError] = [:]
+        await withTaskGroup(of: (Int, [MediaItem], SourceError?).self) { group in
+            for (index, adapter) in adapters.enumerated() {
+                group.addTask {
+                    let loaded = await FeedStore.loadCategoryPosts(adapter: adapter, token: token, page: page)
+                    return (index, loaded.items, loaded.error)
                 }
-                collected.append(contentsOf: roundRobin(postsByCreator))
-            } catch let error as SourceError {
-                if case .unsupported = error { continue }
-                lastError = error
-            } catch {
-                lastError = error
+            }
+            for await result in group {
+                if !result.1.isEmpty { results[result.0] = result.1 }
+                if let error = result.2 { errors[result.0] = error }
             }
         }
-        if collected.isEmpty, let error = lastError { throw error }
+        var collected: [MediaItem] = []
+        for index in adapters.indices {
+            if let items = results[index] { collected.append(contentsOf: items) }
+        }
+        if collected.isEmpty, let error = errors.values.first { throw error }
         return collected
     }
 
-    private func roundRobin(_ groups: [[MediaItem]]) -> [MediaItem] {
+    private nonisolated static func loadList(adapter: SourceAdapter, kind: ListKind, page: Int) async -> (items: [MediaItem], error: SourceError?) {
+        do {
+            let result = try await adapter.listMedia(kind: kind, page: page)
+            return (result.items, nil)
+        } catch let error as SourceError {
+            if case .unsupported = error { return ([], nil) }
+            return ([], error)
+        } catch {
+            return ([], .network(error.localizedDescription))
+        }
+    }
+
+    private nonisolated static func loadCategoryPosts(adapter: SourceAdapter, token: String, page: Int) async -> (items: [MediaItem], error: SourceError?) {
+        do {
+            let creatorsPage = try await adapter.categoryCreators(category: token, page: page)
+            if creatorsPage.items.isEmpty { return ([], nil) }
+            let creators = Array(creatorsPage.items.prefix(8))
+            var postsByIndex: [Int: [MediaItem]] = [:]
+            await withTaskGroup(of: (Int, [MediaItem]).self) { group in
+                for (index, creator) in creators.enumerated() {
+                    group.addTask {
+                        let mediaPage = try? await adapter.creatorMedia(creator: creator, page: 1)
+                        let videos = (mediaPage?.items ?? []).filter { $0.kind == .video }
+                        return (index, Array(videos.prefix(6)))
+                    }
+                }
+                for await result in group {
+                    if !result.1.isEmpty { postsByIndex[result.0] = result.1 }
+                }
+            }
+            var postsByCreator: [[MediaItem]] = []
+            for index in creators.indices {
+                if let posts = postsByIndex[index] { postsByCreator.append(posts) }
+            }
+            return (FeedStore.roundRobin(postsByCreator), nil)
+        } catch let error as SourceError {
+            if case .unsupported = error { return ([], nil) }
+            return ([], error)
+        } catch {
+            return ([], .network(error.localizedDescription))
+        }
+    }
+
+    private nonisolated static func roundRobin(_ groups: [[MediaItem]]) -> [MediaItem] {
         var queues = groups
         var result: [MediaItem] = []
         var progress = true

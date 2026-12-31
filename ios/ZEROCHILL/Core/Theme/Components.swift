@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Glass surfaces
 
@@ -186,32 +187,56 @@ struct PillLabel: View {
 
 // MARK: - Images
 
-/// Async remote image with a neutral placeholder. Uses AsyncImage (URLCache backed).
+/// Remote image with a neutral placeholder. Uses ImageFetcher so thumbnails are
+/// cached in memory and a stalled image fails after a short timeout instead of spinning.
 struct RemoteImage: View {
     let url: URL?
     var contentMode: ContentMode = .fill
+    @State private var image: UIImage?
+    @State private var didFail = false
 
     var body: some View {
-        if let url = url {
-            AsyncImage(url: url, transaction: Transaction(animation: nil)) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .aspectRatio(contentMode: contentMode)
-                case .failure:
-                    placeholder(systemImage: "photo")
-                case .empty:
-                    ZStack {
-                        Color.white.opacity(0.05)
-                        ProgressView().tint(.white.opacity(0.45))
-                    }
-                @unknown default:
-                    placeholder(systemImage: "photo")
+        Group {
+            if let image = image {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: contentMode)
+            } else if url == nil || didFail {
+                placeholder(systemImage: "photo")
+            } else {
+                ZStack {
+                    Color.white.opacity(0.05)
+                    ProgressView().tint(.white.opacity(0.45))
                 }
             }
+        }
+        .task(id: url?.absoluteString) {
+            await load()
+        }
+    }
+
+    @MainActor
+    private func load() async {
+        guard let url = url else {
+            image = nil
+            didFail = true
+            return
+        }
+        let key = url.absoluteString
+        if let hit = ImageFetcher.cached(url: key) {
+            image = hit
+            didFail = false
+            return
+        }
+        image = nil
+        didFail = false
+        let loaded = await ImageFetcher.load(url: key, headers: [:])
+        if Task.isCancelled { return }
+        if let loaded = loaded {
+            image = loaded
+            didFail = false
         } else {
-            placeholder(systemImage: "photo")
+            didFail = true
         }
     }
 

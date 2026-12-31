@@ -24,6 +24,8 @@ protocol SourceAdapter: AnyObject {
     func fetchLink(_ url: String, page: Int) async throws -> SourcePage<MediaItem>
     /// Creator listing for one category token ("women", "men", "trans_women", "groups", ...).
     func categoryCreators(category: String, page: Int) async throws -> SourcePage<CreatorItem>
+    /// Featured creators for sources without category tokens (for example Pawchive).
+    func featuredCreators(page: Int) async throws -> SourcePage<CreatorItem>
 }
 
 extension SourceAdapter {
@@ -62,6 +64,10 @@ extension SourceAdapter {
     }
 
     func categoryCreators(category: String, page: Int) async throws -> SourcePage<CreatorItem> {
+        throw SourceError.unsupported
+    }
+
+    func featuredCreators(page: Int) async throws -> SourcePage<CreatorItem> {
         throw SourceError.unsupported
     }
 }

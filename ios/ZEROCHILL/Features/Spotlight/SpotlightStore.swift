@@ -215,7 +215,31 @@ final class SpotlightStore: ObservableObject {
         return outcome
     }
 
+    /// Caps how long one source can hold up the merged search results.
+    private nonisolated static func runWithTimeout(
+        _ seconds: Double,
+        timeoutMessage: String,
+        _ operation: @escaping @Sendable () async -> SpotlightOutcome
+    ) async -> SpotlightOutcome {
+        await withTaskGroup(of: SpotlightOutcome.self) { group in
+            group.addTask { await operation() }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return .failure(timeoutMessage)
+            }
+            let first = await group.next() ?? .skipped
+            group.cancelAll()
+            return first
+        }
+    }
+
     private nonisolated static func fetchCreators(adapter: SourceAdapter, query: String, page: Int) async -> SpotlightOutcome {
+        await runWithTimeout(8, timeoutMessage: "\(adapter.displayName): took too long to answer.") {
+            await fetchCreatorsNow(adapter: adapter, query: query, page: page)
+        }
+    }
+
+    private nonisolated static func fetchCreatorsNow(adapter: SourceAdapter, query: String, page: Int) async -> SpotlightOutcome {
         do {
             let result = try await adapter.searchCreators(query: query, page: page)
             return .creators(result.items, result.hasMore)
@@ -230,6 +254,12 @@ final class SpotlightStore: ObservableObject {
     }
 
     private nonisolated static func fetchMedia(adapter: SourceAdapter, query: String, page: Int) async -> SpotlightOutcome {
+        await runWithTimeout(8, timeoutMessage: "\(adapter.displayName): took too long to answer.") {
+            await fetchMediaNow(adapter: adapter, query: query, page: page)
+        }
+    }
+
+    private nonisolated static func fetchMediaNow(adapter: SourceAdapter, query: String, page: Int) async -> SpotlightOutcome {
         do {
             let result = try await adapter.searchMedia(query: query, page: page)
             return .media(result.items, result.hasMore)
@@ -244,6 +274,12 @@ final class SpotlightStore: ObservableObject {
     }
 
     private nonisolated static func fetchLinks(adapter: SourceAdapter, url: String, page: Int) async -> SpotlightOutcome {
+        await runWithTimeout(8, timeoutMessage: "\(adapter.displayName): took too long to answer.") {
+            await fetchLinksNow(adapter: adapter, url: url, page: page)
+        }
+    }
+
+    private nonisolated static func fetchLinksNow(adapter: SourceAdapter, url: String, page: Int) async -> SpotlightOutcome {
         do {
             let result = try await adapter.fetchLink(url, page: page)
             return .links(result.items, result.hasMore)

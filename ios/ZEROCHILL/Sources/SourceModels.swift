@@ -141,6 +141,8 @@ struct SourceCapabilities: Hashable {
     var feeds: Bool = false
     var galleries: Bool = false
     var links: Bool = false
+    /// True when the source provides a featured creator shelf (not category based).
+    var featuredShelf: Bool = false
 }
 
 enum SourceError: LocalizedError, Equatable {

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "configVersion": 5,
-  "updatedAt": "2026-10-06T00:30:00Z",
+  "configVersion": 6,
+  "updatedAt": "2026-12-31T02:45:00Z",
   "global": {
     "sourceKillSwitchesEnabled": true,
     "fallbacksEnabled": true
@@ -242,6 +242,36 @@
         "playableFrame": "iframe[src*='player-x.php'][src*='q=']",
         "playableVideo": "video source[src],source[src],video[src]"
       }
+    },
+    "pawchive": {
+      "enabled": true,
+      "baseUrl": "https://pawchive.pw/",
+      "apiBaseUrl": "https://pawchive.pw/api/v1/",
+      "fileBaseUrl": "https://file.pawchive.pw/data",
+      "thumbnailBaseUrl": "https://img.pawchive.pw/thumbnail/data",
+      "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+      "requestHeaders": {
+        "Accept": "application/json,text/html,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9"
+      },
+      "requestTimeoutMs": 15000,
+      "retryCount": 1,
+      "pageSize": 50,
+      "catalogMaxAgeSeconds": 300
+    },
+    "leakgallery": {
+      "enabled": true,
+      "baseUrl": "https://leakgallery.com/",
+      "apiBaseUrl": "https://api.leakgallery.com/",
+      "cdnBaseUrl": "https://cdn.leakgallery.com/",
+      "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+      "requestHeaders": {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9"
+      },
+      "refererOverride": "",
+      "requestTimeoutMs": 12000,
+      "retryCount": 1
     }
   }
 }

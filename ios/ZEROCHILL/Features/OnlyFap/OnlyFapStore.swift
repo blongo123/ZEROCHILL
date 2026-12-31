@@ -46,36 +46,61 @@ final class OnlyFapStore: ObservableObject {
         errorMessage = nil
         defer { isLoading = false }
         let adapters = registry.enabledAdapters.filter { $0.capabilities.creatorSearch && $0.capabilities.galleries }
+        let featuredAdapters = adapters.filter { $0.capabilities.featuredShelf }
         guard !adapters.isEmpty else {
             errorMessage = "No enabled source provides creator categories."
             shelves = []
             return
         }
-        var built: [Shelf] = []
-        var lastError: Error?
-        for category in OnlyFapStore.categories {
-            if Task.isCancelled { return }
-            var creators: [CreatorItem] = []
-            for adapter in adapters {
-                do {
-                    let page = try await adapter.categoryCreators(category: category.token, page: 1)
-                    for creator in page.items where !creators.contains(where: { $0.id == creator.id }) {
-                        creators.append(creator)
-                    }
-                } catch let error as SourceError {
-                    if case .unsupported = error { continue }
-                    lastError = error
-                } catch {
-                    lastError = error
+        let categories = OnlyFapStore.categories
+        // Load every category, every featured shelf and every adapter at the same time.
+        var categoryResults: [Int: (creators: [CreatorItem], error: String?)] = [:]
+        var featuredResults: [Int: (creators: [CreatorItem], error: String?)] = [:]
+        var lastError: String?
+        // Publishes shelves as each request finishes, so fast sources appear first.
+        func rebuildShelves() {
+            var built: [Shelf] = []
+            for (index, adapter) in featuredAdapters.enumerated() {
+                guard let result = featuredResults[index] else { continue }
+                if result.error != nil { lastError = result.error }
+                if !result.creators.isEmpty {
+                    built.append(Shelf(id: "featured-\(adapter.id)", title: adapter.displayName, creators: Array(result.creators.prefix(16))))
                 }
             }
-            if !creators.isEmpty {
-                built.append(Shelf(id: category.token, title: category.title, creators: Array(creators.prefix(16))))
+            for (index, category) in categories.enumerated() {
+                guard let result = categoryResults[index] else { continue }
+                if result.error != nil { lastError = result.error }
+                if !result.creators.isEmpty {
+                    built.append(Shelf(id: category.token, title: category.title, creators: Array(result.creators.prefix(16))))
+                }
+            }
+            shelves = built
+        }
+        await withTaskGroup(of: (Int, Int, [CreatorItem], String?).self) { group in
+            for (index, category) in categories.enumerated() {
+                group.addTask {
+                    let loaded = await OnlyFapStore.loadCategory(adapters: adapters, category: category.token)
+                    return (0, index, loaded.creators, loaded.error)
+                }
+            }
+            for (index, adapter) in featuredAdapters.enumerated() {
+                group.addTask {
+                    let loaded = await OnlyFapStore.loadFeatured(adapter: adapter)
+                    return (1, index, loaded.creators, loaded.error)
+                }
+            }
+            for await result in group {
+                if result.0 == 0 {
+                    categoryResults[result.1] = (result.2, result.3)
+                } else {
+                    featuredResults[result.1] = (result.2, result.3)
+                }
+                rebuildShelves()
             }
         }
-        shelves = built
-        if built.isEmpty, let error = lastError {
-            errorMessage = error.localizedDescription
+        rebuildShelves()
+        if shelves.isEmpty, let error = lastError {
+            errorMessage = error
         }
     }
 
@@ -88,24 +113,75 @@ final class OnlyFapStore: ObservableObject {
         isSearching = true
         searchError = nil
         defer { isSearching = false }
-        var merged: [CreatorItem] = []
-        var lastError: Error?
-        for adapter in registry.enabledAdapters where adapter.capabilities.creatorSearch {
-            do {
-                let page = try await adapter.searchCreators(query: trimmed, page: 1)
-                for creator in page.items where !merged.contains(where: { $0.id == creator.id }) {
-                    merged.append(creator)
+        let adapters = registry.enabledAdapters.filter { $0.capabilities.creatorSearch }
+        var results: [Int: (creators: [CreatorItem], error: String?)] = [:]
+        await withTaskGroup(of: (Int, [CreatorItem], String?).self) { group in
+            for (index, adapter) in adapters.enumerated() {
+                group.addTask {
+                    let loaded = await OnlyFapStore.searchOne(adapter: adapter, query: trimmed)
+                    return (index, loaded.creators, loaded.error)
                 }
-            } catch let error as SourceError {
-                if case .unsupported = error { continue }
-                lastError = error
-            } catch {
-                lastError = error
+            }
+            for await result in group {
+                results[result.0] = (result.1, result.2)
+            }
+        }
+        var merged: [CreatorItem] = []
+        var lastError: String?
+        for index in adapters.indices {
+            guard let result = results[index] else { continue }
+            if result.error != nil { lastError = result.error }
+            for creator in result.creators where !merged.contains(where: { $0.id == creator.id }) {
+                merged.append(creator)
             }
         }
         searchResults = merged
         if merged.isEmpty, let error = lastError {
-            searchError = error.localizedDescription
+            searchError = error
+        }
+    }
+
+    private nonisolated static func loadCategory(adapters: [SourceAdapter], category: String) async -> (creators: [CreatorItem], error: String?) {
+        var creators: [CreatorItem] = []
+        var lastError: String?
+        for adapter in adapters {
+            if Task.isCancelled { break }
+            do {
+                let page = try await adapter.categoryCreators(category: category, page: 1)
+                for creator in page.items where !creators.contains(where: { $0.id == creator.id }) {
+                    creators.append(creator)
+                }
+            } catch let error as SourceError {
+                if case .unsupported = error { continue }
+                lastError = error.localizedDescription
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+        return (creators, lastError)
+    }
+
+    private nonisolated static func loadFeatured(adapter: SourceAdapter) async -> (creators: [CreatorItem], error: String?) {
+        do {
+            let page = try await adapter.featuredCreators(page: 1)
+            return (page.items, nil)
+        } catch let error as SourceError {
+            if case .unsupported = error { return ([], nil) }
+            return ([], error.localizedDescription)
+        } catch {
+            return ([], error.localizedDescription)
+        }
+    }
+
+    private nonisolated static func searchOne(adapter: SourceAdapter, query: String) async -> (creators: [CreatorItem], error: String?) {
+        do {
+            let page = try await adapter.searchCreators(query: query, page: 1)
+            return (page.items, nil)
+        } catch let error as SourceError {
+            if case .unsupported = error { return ([], nil) }
+            return ([], error.localizedDescription)
+        } catch {
+            return ([], error.localizedDescription)
         }
     }
 

@@ -57,8 +57,8 @@ final class HTTPClient {
             let config = URLSessionConfiguration.ephemeral
             config.httpCookieAcceptPolicy = .never
             config.httpShouldSetCookies = false
-            config.timeoutIntervalForRequest = 20
-            config.timeoutIntervalForResource = 40
+            config.timeoutIntervalForRequest = 15
+            config.timeoutIntervalForResource = 30
             config.requestCachePolicy = .reloadIgnoringLocalCacheData
             config.waitsForConnectivity = false
             self.session = URLSession(configuration: config)
@@ -85,7 +85,7 @@ final class HTTPClient {
         body: Data? = nil,
         timeout: TimeInterval = 15,
         retries: Int = 1,
-        minimumInterval: TimeInterval = 0.35
+        minimumInterval: TimeInterval = 0.25
     ) async throws -> HTTPResponse {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = method
@@ -113,7 +113,8 @@ final class HTTPClient {
                 case 404, 410:
                     throw SourceError.notFound
                 case 401, 403:
-                    lastError = .blocked("HTTP \(http.statusCode). The source may be blocking this network or region.")
+                    // A challenge or refusal will not change by retrying, so fail fast.
+                    throw SourceError.blocked("HTTP \(http.statusCode). The source may be blocking this network or region.")
                 case 429:
                     lastError = .rateLimited
                 case 500...599:
