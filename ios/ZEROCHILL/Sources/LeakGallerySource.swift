@@ -113,7 +113,8 @@ final class LeakGallerySource: SourceAdapter {
 
     private func mediaItem(from row: [String: Any], fallbackCreator: String?, creatorPage: String?) -> MediaItem? {
         guard let mediaID = intString(row["id"]) else { return nil }
-        guard let filePath = cleanPath(string(row, "file_path")), !filePath.isEmpty else { return nil }
+        let filePath = cleanPath(string(row, "file_path"))
+        guard !filePath.isEmpty else { return nil }
         let profile = row["profile"] as? [String: Any]
         let username = string(profile ?? [:], "username")
         let creator = fallbackCreator ?? (username.isEmpty ? nil : username)
