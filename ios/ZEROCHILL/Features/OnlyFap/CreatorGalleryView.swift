@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Paginated media for one creator.
+/// Paginated media for one creator, loaded from every source the creator was found on.
 @MainActor
 final class CreatorGalleryStore: ObservableObject {
     @Published private(set) var items: [MediaItem] = []
@@ -9,14 +9,41 @@ final class CreatorGalleryStore: ObservableObject {
     @Published private(set) var errorMessage: String?
     @Published private(set) var hasMore = true
 
+    private struct SourceState {
+        let adapter: SourceAdapter
+        let creator: CreatorItem
+        var nextPage = 1
+        var hasMore = true
+    }
+
+    private struct PageResult: Sendable {
+        let index: Int
+        let items: [MediaItem]
+        let hasMore: Bool
+        let error: String?
+    }
+
     private let creator: CreatorItem
-    private let adapter: SourceAdapter?
-    private var nextPage = 1
+    private var states: [SourceState]
     private var generation = 0
 
-    init(creator: CreatorItem, adapter: SourceAdapter?) {
+    init(creator: CreatorItem, registry: SourceRegistry = .shared) {
         self.creator = creator
-        self.adapter = adapter
+        var built: [SourceState] = []
+        for variant in creator.sourceVariants {
+            if let adapter = registry.adapter(id: variant.sourceID) {
+                built.append(SourceState(adapter: adapter, creator: variant))
+            }
+        }
+        self.states = built
+    }
+
+    var sourceNames: [String] {
+        creator.sourceNames
+    }
+
+    var sourceCount: Int {
+        states.count
     }
 
     func loadInitialIfNeeded() async {
@@ -27,7 +54,10 @@ final class CreatorGalleryStore: ObservableObject {
     func reload() async {
         generation += 1
         items = []
-        nextPage = 1
+        for index in states.indices {
+            states[index].nextPage = 1
+            states[index].hasMore = true
+        }
         hasMore = true
         errorMessage = nil
         await fetch(reset: true)
@@ -40,55 +70,130 @@ final class CreatorGalleryStore: ObservableObject {
 
     func loadMoreIfNeeded(currentItem: MediaItem) {
         guard let index = items.firstIndex(where: { $0.id == currentItem.id }) else { return }
-        if index >= items.count - 6 {
+        if index >= items.count - 8 {
             loadMore()
         }
     }
 
     private func fetch(reset: Bool) async {
-        guard let adapter = adapter else {
+        guard !states.isEmpty else {
             errorMessage = "The source for this creator is not available."
             return
         }
         let started = generation
         if reset {
             isLoading = true
+            errorMessage = nil
         } else {
             isLoadingMore = true
         }
-        errorMessage = nil
         defer {
             if generation == started {
                 isLoading = false
                 isLoadingMore = false
             }
         }
-        do {
-            let page = try await adapter.creatorMedia(creator: creator, page: nextPage)
-            guard generation == started else { return }
-            let known = Set(items.map { $0.id })
-            var fresh: [MediaItem] = []
-            var added = known
-            for item in page.items where added.insert(item.id).inserted {
-                fresh.append(item)
-            }
-            if fresh.isEmpty {
-                hasMore = false
-                if items.isEmpty { items = page.items }
-                return
-            }
-            items.append(contentsOf: fresh)
-            nextPage += 1
-            hasMore = page.hasMore
-        } catch is CancellationError {
+        let jobs = states.indices.filter { reset || states[$0].hasMore }
+        guard !jobs.isEmpty else {
+            hasMore = false
             return
-        } catch {
-            guard generation == started else { return }
-            if items.isEmpty {
-                errorMessage = error.localizedDescription
-            }
-            Diagnostics.shared.record("gallery", "\(creator.sourceID) creator media failed: \(error.localizedDescription)")
         }
+        let work = jobs.map { index -> (Int, SourceAdapter, CreatorItem, Int) in
+            let state = states[index]
+            return (index, state.adapter, state.creator, reset ? 1 : state.nextPage)
+        }
+        var results: [Int: PageResult] = [:]
+        await withTaskGroup(of: PageResult.self) { group in
+            for job in work {
+                let index = job.0
+                let adapter = job.1
+                let creator = job.2
+                let page = job.3
+                group.addTask {
+                    await CreatorGalleryStore.loadPage(index: index, adapter: adapter, creator: creator, page: page)
+                }
+            }
+            for await result in group {
+                results[result.index] = result
+            }
+        }
+        guard generation == started else { return }
+
+        var buckets: [[MediaItem]] = []
+        var lastError: String?
+        var anyMore = false
+        for index in jobs {
+            let page = reset ? 1 : states[index].nextPage
+            guard let result = results[index] else {
+                anyMore = anyMore || states[index].hasMore
+                continue
+            }
+            if let error = result.error {
+                lastError = error
+                states[index].hasMore = false
+                continue
+            }
+            if result.items.isEmpty {
+                states[index].hasMore = false
+            } else {
+                states[index].nextPage = page + 1
+                states[index].hasMore = result.hasMore
+                buckets.append(result.items)
+            }
+            anyMore = anyMore || states[index].hasMore
+        }
+        if !reset {
+            for index in states.indices where !jobs.contains(index) {
+                anyMore = anyMore || states[index].hasMore
+            }
+        }
+        let known = Set(items.map { $0.id })
+        var added = known
+        var fresh: [MediaItem] = []
+        for item in CreatorGalleryStore.roundRobin(buckets) where added.insert(item.id).inserted {
+            fresh.append(item)
+        }
+        items.append(contentsOf: fresh)
+        hasMore = anyMore
+        if items.isEmpty, let error = lastError {
+            errorMessage = error
+        }
+    }
+
+    private nonisolated static func loadPage(
+        index: Int,
+        adapter: SourceAdapter,
+        creator: CreatorItem,
+        page: Int
+    ) async -> PageResult {
+        do {
+            let result = try await adapter.creatorMedia(creator: creator, page: page)
+            return PageResult(index: index, items: result.items, hasMore: result.hasMore, error: nil)
+        } catch let error as SourceError {
+            if case .unsupported = error {
+                return PageResult(index: index, items: [], hasMore: false, error: nil)
+            }
+            return PageResult(index: index, items: [], hasMore: false, error: "\(adapter.displayName): \(error.localizedDescription)")
+        } catch is CancellationError {
+            return PageResult(index: index, items: [], hasMore: false, error: nil)
+        } catch {
+            return PageResult(index: index, items: [], hasMore: false, error: "\(adapter.displayName): \(error.localizedDescription)")
+        }
+    }
+
+    /// Mixes pages from all sources so media from every source appears together.
+    private nonisolated static func roundRobin(_ groups: [[MediaItem]]) -> [MediaItem] {
+        var queues = groups
+        var result: [MediaItem] = []
+        var progress = true
+        while progress {
+            progress = false
+            for index in queues.indices where !queues[index].isEmpty {
+                result.append(queues[index].removeFirst())
+                progress = true
+            }
+        }
+        return result
     }
 }
 
@@ -105,8 +210,7 @@ struct CreatorGalleryView: View {
 
     init(creator: CreatorItem) {
         self.creator = creator
-        let adapter = SourceRegistry.shared.adapter(id: creator.sourceID)
-        _store = StateObject(wrappedValue: CreatorGalleryStore(creator: creator, adapter: adapter))
+        _store = StateObject(wrappedValue: CreatorGalleryStore(creator: creator))
     }
 
     var body: some View {
@@ -115,7 +219,7 @@ struct CreatorGalleryView: View {
                 header
                 if store.items.isEmpty {
                     if store.isLoading {
-                        LoadingStateView(message: "Loading gallery…")
+                        LoadingStateView(message: "Loading gallery from all sources…")
                     } else if let error = store.errorMessage {
                         StateMessageView(
                             icon: "photo.on.rectangle.angled",
@@ -179,7 +283,11 @@ struct CreatorGalleryView: View {
                     .font(theme.font(size: 18, weight: .bold))
                     .foregroundStyle(theme.palette.textPrimary)
                     .lineLimit(1)
-                Text("\(creator.sourceName) · \(store.items.count) items loaded")
+                Text(store.sourceNames.joined(separator: " · "))
+                    .font(theme.font(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.palette.accent)
+                    .lineLimit(2)
+                Text("\(store.items.count) items loaded\(store.isLoadingMore ? " · loading more…" : "")")
                     .font(theme.font(size: 12))
                     .foregroundStyle(theme.palette.textMuted)
             }
@@ -221,6 +329,11 @@ struct CreatorGalleryView: View {
                     store.loadMoreIfNeeded(currentItem: item)
                 }
                 .accessibilityLabel(item.shortTitle)
+            }
+            if store.hasMore && !store.items.isEmpty {
+                Color.clear
+                    .frame(height: 1)
+                    .onAppear { store.loadMore() }
             }
         }
         .overlay(alignment: .bottom) {

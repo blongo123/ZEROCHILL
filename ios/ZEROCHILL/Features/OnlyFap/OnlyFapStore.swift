@@ -135,7 +135,8 @@ final class OnlyFapStore: ObservableObject {
                 merged.append(creator)
             }
         }
-        searchResults = merged
+        // Same-name creators from different sources become one result.
+        searchResults = CreatorItem.mergedList(merged)
         if merged.isEmpty, let error = lastError {
             searchError = error
         }

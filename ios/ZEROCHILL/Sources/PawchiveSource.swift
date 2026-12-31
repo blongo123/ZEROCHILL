@@ -14,10 +14,11 @@ final class PawchiveSource: SourceAdapter {
     private let client: HTTPClient
     private let catalog = PawchiveCatalog()
     private let shelfSize = 24
-    private let maxItemsPerPage = 60
+    private let maxItemsPerPage = 400
 
     private static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "gif", "webp", "avif", "jfif"]
     private static let videoExtensions: Set<String> = ["mp4", "webm", "m4v", "mov", "mkv"]
+    private static let audioExtensions: Set<String> = ["mp3", "m4a", "wav", "aac", "ogg", "opus", "flac"]
 
     init(
         config: SourceConfig.Pawchive,
@@ -166,6 +167,19 @@ final class PawchiveSource: SourceAdapter {
         return []
     }
 
+    private func files(in object: [String: Any]) -> [[String: Any]] {
+        var result: [[String: Any]] = []
+        if let file = object["file"] as? [String: Any], !file.isEmpty {
+            result.append(file)
+        }
+        if let attachments = object["attachments"] as? [[String: Any]] {
+            for attachment in attachments where !attachment.isEmpty {
+                result.append(attachment)
+            }
+        }
+        return result
+    }
+
     private func mediaItems(
         from rows: [[String: Any]],
         creatorName: String?,
@@ -174,31 +188,59 @@ final class PawchiveSource: SourceAdapter {
     ) async -> [MediaItem] {
         var items: [MediaItem] = []
         var seen = Set<String>()
-        var detailAttempts = 0
-        for row in rows {
+        // Posts whose listing row has no files need their detail fetched.
+        // Fetch all of them in small batches instead of skipping most posts.
+        var detailFiles: [Int: [[String: Any]]] = [:]
+        if allowDetails {
+            var pending: [(Int, String, String, String)] = []
+            for (index, row) in rows.enumerated() {
+                if !files(in: row).isEmpty { continue }
+                let service = string(row, "service")
+                let user = string(row, "user")
+                let postID = string(row, "id")
+                guard isValidService(service), isValidID(user), isValidID(postID) else { continue }
+                let state = string(row, "preview_state")
+                if (row["has_full"] as? Bool) == true || state == "pending" || state == "scraped" {
+                    pending.append((index, service, user, postID))
+                }
+            }
+            var cursor = 0
+            while cursor < pending.count {
+                let batch = Array(pending[cursor..<min(cursor + 6, pending.count)])
+                cursor += batch.count
+                await withTaskGroup(of: (Int, [[String: Any]]).self) { group in
+                    for entry in batch {
+                        let index = entry.0
+                        let service = entry.1
+                        let user = entry.2
+                        let postID = entry.3
+                        group.addTask { [weak self] in
+                            guard let self = self,
+                                  let detail = await self.postDetail(service: service, user: user, postID: postID) else {
+                                return (index, [])
+                            }
+                            return (index, self.files(in: detail))
+                        }
+                    }
+                    for await (index, detailList) in group {
+                        detailFiles[index] = detailList
+                    }
+                }
+            }
+        }
+        for (index, row) in rows.enumerated() {
             if items.count >= maxItemsPerPage { break }
             let service = string(row, "service")
             let user = string(row, "user")
             let postID = string(row, "id")
             guard isValidService(service), isValidID(user), isValidID(postID) else { continue }
             let postTitle = string(row, "title")
-            var files: [[String: Any]] = []
-            if let file = row["file"] as? [String: Any], !file.isEmpty { files.append(file) }
-            if let attachments = row["attachments"] as? [[String: Any]] {
-                files.append(contentsOf: attachments)
-            }
-            if files.isEmpty, allowDetails, detailAttempts < 2,
-               (row["has_full"] as? Bool) == true, string(row, "preview_state") == "pending" {
-                detailAttempts += 1
-                if let detail = await postDetail(service: service, user: user, postID: postID) {
-                    if let file = detail["file"] as? [String: Any], !file.isEmpty { files.append(file) }
-                    if let attachments = detail["attachments"] as? [[String: Any]] {
-                        files.append(contentsOf: attachments)
-                    }
-                }
+            var rowFiles = files(in: row)
+            if rowFiles.isEmpty, let detail = detailFiles[index], !detail.isEmpty {
+                rowFiles = detail
             }
             let postPage = pageURL(service: service, creatorID: user) + "/post/" + postID
-            for file in files {
+            for file in rowFiles {
                 guard let item = mediaItem(
                     file: file,
                     service: service,
@@ -245,7 +287,8 @@ final class PawchiveSource: SourceAdapter {
             return String(part[part.index(after: dot)...])
         } ?? ""
         let isVideo = Self.videoExtensions.contains(ext)
-        guard isVideo || Self.imageExtensions.contains(ext) else { return nil }
+        let isAudio = Self.audioExtensions.contains(ext)
+        guard isVideo || isAudio || Self.imageExtensions.contains(ext) else { return nil }
 
         let fileBase = config.fileBaseUrl.hasSuffix("/") ? String(config.fileBaseUrl.dropLast()) : config.fileBaseUrl
         let thumbBase = config.thumbnailBaseUrl.hasSuffix("/") ? String(config.thumbnailBaseUrl.dropLast()) : config.thumbnailBaseUrl
@@ -258,11 +301,12 @@ final class PawchiveSource: SourceAdapter {
         let name = string(file, "name")
         let fallbackName = path.split(separator: "/").last.map(String.init) ?? "Media"
         let title = postTitle.isEmpty ? (name.isEmpty ? fallbackName : name) : postTitle
-        let kind: MediaKind = isVideo ? .video : (ext == "gif" ? .animated : .image)
+        // Audio files play through the same AVPlayer path as video.
+        let kind: MediaKind = (isVideo || isAudio) ? .video : (ext == "gif" ? .animated : .image)
         return MediaItem(
             id: "pawchive|" + service + "/" + user + "/" + postID + "|" + path,
             title: title,
-            thumbnailURL: isVideo ? nil : thumbBase + path,
+            thumbnailURL: (isVideo || isAudio) ? nil : thumbBase + path,
             pageURL: postPage,
             mediaURL: mediaURL,
             kind: kind,

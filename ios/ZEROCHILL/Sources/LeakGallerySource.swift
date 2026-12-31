@@ -11,7 +11,7 @@ final class LeakGallerySource: SourceAdapter {
     private let config: SourceConfig.LeakGallery
     private let global: SourceConfig.GlobalSettings
     private let client: HTTPClient
-    private let maxItems = 60
+    private let maxItems = 120
 
     init(
         config: SourceConfig.LeakGallery,
@@ -69,7 +69,10 @@ final class LeakGallerySource: SourceAdapter {
 
     private func pageURL(_ path: String) -> URL? {
         let base = config.baseUrl.hasSuffix("/") ? config.baseUrl : config.baseUrl + "/"
-        return URL(string: path, relativeTo: URL(string: base))?.absoluteURL
+        guard let baseURL = URL(string: base) else { return nil }
+        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmed.isEmpty { return baseURL }
+        return URL(string: trimmed, relativeTo: baseURL)?.absoluteURL
     }
 
     // MARK: - State parsing
@@ -192,6 +195,7 @@ final class LeakGallerySource: SourceAdapter {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2, max(1, page) == 1 else { return SourcePage.empty() }
         let apiBase = config.apiBaseUrl.hasSuffix("/") ? config.apiBaseUrl : config.apiBaseUrl + "/"
+        let needle = trimmed.lowercased()
         if let target = URL(string: "search?q=" + trimmed.urlEncoded, relativeTo: URL(string: apiBase))?.absoluteURL {
             var headers = config.requestHeaders
             headers["User-Agent"] = config.userAgent
@@ -199,22 +203,57 @@ final class LeakGallerySource: SourceAdapter {
             headers["Referer"] = config.baseUrl
             if let result = try? await client.fetch(target, headers: headers, timeout: timeout, retries: config.retryCount),
                let rows = result.jsonObject as? [[String: Any]] {
-                let creators = creators(from: rows)
-                return SourcePage(items: creators, hasMore: false, nextPage: nil)
+                let creators = creators(from: rows, matching: needle)
+                if !creators.isEmpty {
+                    return SourcePage(items: creators, hasMore: false, nextPage: nil)
+                }
+            }
+        }
+        // Exact profile lookup: the public search endpoint does not always list
+        // every uploader, so try the username page directly when it is valid.
+        let lower = trimmed.lowercased()
+        let reserved: Set<String> = ["search", "most-liked", "trending", "tag", "tags", "login", "signup", "upload", "models", "videos", "photos"]
+        if trimmed.range(of: "^[A-Za-z0-9_.-]{2,80}$", options: .regularExpression) != nil, !reserved.contains(lower),
+           let target = pageURL(trimmed) {
+            if let result = try? await client.fetchText(target, headers: pageHeaders, timeout: timeout, retries: config.retryCount),
+               let state = state(from: result.text) {
+                for (key, value) in state where key.hasPrefix("httpGet:profile/") {
+                    if let object = value as? [String: Any], let profile = object["profile"] as? [String: Any] {
+                        let found = profileCreator(from: profile, fallbackName: trimmed)
+                        return SourcePage(items: found.map { [$0] } ?? [], hasMore: false, nextPage: nil)
+                    }
+                }
             }
         }
         // Fallback: the SSR search page stores its matches in the page state.
         if let target = pageURL("search?q=" + trimmed.urlEncoded) {
-            let result = try await client.fetchText(target, headers: pageHeaders, timeout: timeout, retries: config.retryCount)
-            if let state = state(from: result.text), let rows = stateValue(state, keyPrefix: "httpGet:search") as? [[String: Any]] {
-                let creators = creators(from: rows)
-                return SourcePage(items: creators, hasMore: false, nextPage: nil)
+            let result = try? await client.fetchText(target, headers: pageHeaders, timeout: timeout, retries: config.retryCount)
+            if let text = result?.text, let state = state(from: text), let rows = stateValue(state, keyPrefix: "httpGet:search") as? [[String: Any]] {
+                let creators = self.creators(from: rows, matching: needle)
+                if !creators.isEmpty {
+                    return SourcePage(items: creators, hasMore: false, nextPage: nil)
+                }
             }
         }
         return SourcePage.empty()
     }
 
-    private func creators(from rows: [[String: Any]]) -> [CreatorItem] {
+    private func profileCreator(from profile: [String: Any], fallbackName: String) -> CreatorItem? {
+        let username = string(profile, "username")
+        let name = username.isEmpty ? fallbackName : username
+        guard name.range(of: "^[A-Za-z0-9_.-]{1,80}$", options: .regularExpression) != nil else { return nil }
+        let base = config.baseUrl.hasSuffix("/") ? config.baseUrl : config.baseUrl + "/"
+        return CreatorItem(
+            id: "leakgallery|creator|" + name.lowercased(),
+            name: name,
+            avatarURL: normalizeURL(string(profile, "profile_pic"), base: baseURL),
+            pageURL: base + name,
+            sourceID: id,
+            sourceName: displayName
+        )
+    }
+
+    private func creators(from rows: [[String: Any]], matching needle: String? = nil) -> [CreatorItem] {
         var items: [CreatorItem] = []
         var seen = Set<String>()
         let base = config.baseUrl.hasSuffix("/") ? config.baseUrl : config.baseUrl + "/"
@@ -222,11 +261,12 @@ final class LeakGallerySource: SourceAdapter {
             guard items.count < 40 else { break }
             let username = string(row, "username")
             guard !username.isEmpty, username.range(of: "^[A-Za-z0-9_.-]{1,80}$", options: .regularExpression) != nil else { continue }
+            if let needle = needle, !needle.isEmpty, !username.lowercased().contains(needle) { continue }
             let profileURL = base + username
-            guard seen.insert(profileURL).inserted else { continue }
+            guard seen.insert(profileURL.lowercased()).inserted else { continue }
             let avatar = normalizeURL(string(row, "profile_pic"), base: baseURL)
             items.append(CreatorItem(
-                id: "leakgallery|creator|" + username,
+                id: "leakgallery|creator|" + username.lowercased(),
                 name: username,
                 avatarURL: avatar,
                 pageURL: profileURL,

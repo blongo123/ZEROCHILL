@@ -280,8 +280,11 @@ struct SpotlightTab: View {
                         .font(theme.font(size: 15, weight: .semibold))
                         .foregroundStyle(theme.palette.textPrimary)
                         .lineLimit(1)
-                    HStack(spacing: 6) {
-                        SourceBadge(text: creator.sourceName)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(creator.sourceNames.joined(separator: " · "))
+                            .font(theme.font(size: 11, weight: .semibold))
+                            .foregroundStyle(theme.palette.accent)
+                            .lineLimit(2)
                         if let count = creator.mediaCount {
                             Text("\(count) items")
                                 .font(theme.font(size: 11))

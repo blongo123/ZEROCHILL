@@ -42,19 +42,15 @@ struct MainTabView: View {
     @State private var visited: Set<AppTab> = [.home]
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            ZStack {
-                tabRoot(.home) { HomeTab() }
-                tabRoot(.shows) { ShowsTab() }
-                tabRoot(.onlyfap) { OnlyFapTab() }
-                tabRoot(.spotlight) { SpotlightTab() }
-                tabRoot(.library) { LibraryTab() }
-                tabRoot(.more) { MoreTab() }
-            }
-            .safeAreaInset(edge: .bottom) {
-                Color.clear.frame(height: 78)
-            }
-
+        ZStack {
+            tabRoot(.home) { HomeTab() }
+            tabRoot(.shows) { ShowsTab() }
+            tabRoot(.onlyfap) { OnlyFapTab() }
+            tabRoot(.spotlight) { SpotlightTab() }
+            tabRoot(.library) { LibraryTab() }
+            tabRoot(.more) { MoreTab() }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             tabBar
         }
         .background(theme.palette.background.ignoresSafeArea())

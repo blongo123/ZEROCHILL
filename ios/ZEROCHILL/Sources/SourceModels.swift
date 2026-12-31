@@ -78,6 +78,36 @@ struct MediaItem: Identifiable, Hashable, Codable {
     }
 }
 
+/// One source entry of a creator. A merged creator can list several of these
+/// when the same person is found on more than one source.
+struct CreatorSource: Hashable, Codable {
+    var id: String
+    var name: String
+    var avatarURL: String?
+    var pageURL: String
+    var sourceID: String
+    var sourceName: String
+    var mediaCount: Int?
+
+    init(
+        id: String,
+        name: String,
+        avatarURL: String? = nil,
+        pageURL: String,
+        sourceID: String,
+        sourceName: String,
+        mediaCount: Int? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.avatarURL = avatarURL
+        self.pageURL = pageURL
+        self.sourceID = sourceID
+        self.sourceName = sourceName
+        self.mediaCount = mediaCount
+    }
+}
+
 struct CreatorItem: Identifiable, Hashable, Codable {
     let id: String
     var name: String
@@ -87,6 +117,8 @@ struct CreatorItem: Identifiable, Hashable, Codable {
     var sourceName: String
     var mediaCount: Int?
     var category: String?
+    /// Other source entries for the same person (merged search results).
+    var linkedSources: [CreatorSource]?
 
     init(
         id: String? = nil,
@@ -96,7 +128,8 @@ struct CreatorItem: Identifiable, Hashable, Codable {
         sourceID: String,
         sourceName: String,
         mediaCount: Int? = nil,
-        category: String? = nil
+        category: String? = nil,
+        linkedSources: [CreatorSource]? = nil
     ) {
         self.id = id ?? "\(sourceID)|creator|\(pageURL)"
         self.name = name
@@ -106,6 +139,103 @@ struct CreatorItem: Identifiable, Hashable, Codable {
         self.sourceName = sourceName
         self.mediaCount = mediaCount
         self.category = category
+        self.linkedSources = linkedSources
+    }
+
+    /// Every source entry for this creator, including the main one.
+    var allSources: [CreatorSource] {
+        var list = [CreatorSource(
+            id: id,
+            name: name,
+            avatarURL: avatarURL,
+            pageURL: pageURL,
+            sourceID: sourceID,
+            sourceName: sourceName,
+            mediaCount: mediaCount
+        )]
+        for source in linkedSources ?? [] where !list.contains(where: {
+            $0.sourceID == source.sourceID && $0.pageURL.lowercased() == source.pageURL.lowercased()
+        }) {
+            list.append(source)
+        }
+        return list
+    }
+
+    var sourceNames: [String] {
+        var names: [String] = []
+        for source in allSources where !names.contains(source.sourceName) {
+            names.append(source.sourceName)
+        }
+        return names
+    }
+
+    /// One creator entry per source, used to load media from every source.
+    var sourceVariants: [CreatorItem] {
+        allSources.map { source in
+            CreatorItem(
+                id: source.id,
+                name: source.name,
+                avatarURL: source.avatarURL,
+                pageURL: source.pageURL,
+                sourceID: source.sourceID,
+                sourceName: source.sourceName,
+                mediaCount: source.mediaCount,
+                category: category
+            )
+        }
+    }
+
+    /// Combines this creator with another entry of the same person.
+    func merging(with other: CreatorItem) -> CreatorItem {
+        var variants = allSources
+        for source in other.allSources {
+            if let index = variants.firstIndex(where: {
+                $0.sourceID == source.sourceID && $0.pageURL.lowercased() == source.pageURL.lowercased()
+            }) {
+                variants[index] = source
+            } else {
+                variants.append(source)
+            }
+        }
+        var merged = self
+        merged.linkedSources = Array(variants.dropFirst())
+        if merged.avatarURL == nil {
+            merged.avatarURL = variants.first(where: { $0.avatarURL != nil })?.avatarURL
+        }
+        let counts = variants.compactMap { $0.mediaCount }
+        if !counts.isEmpty {
+            merged.mediaCount = counts.reduce(0, +)
+        }
+        return merged
+    }
+
+    nonisolated static func nameKey(_ name: String) -> String {
+        let key = name.lowercased().unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0)
+        }.map { String($0) }.joined()
+        return key
+    }
+
+    /// Merges creators with the same normalized name into one entry that keeps
+    /// every source, so a person appears once with media from all sources.
+    nonisolated static func mergedList(_ creators: [CreatorItem]) -> [CreatorItem] {
+        var result: [CreatorItem] = []
+        var indexByName: [String: Int] = [:]
+        var indexById: [String: Int] = [:]
+        for creator in creators {
+            let rawKey = nameKey(creator.name)
+            let key = rawKey.isEmpty ? "id:" + creator.id : rawKey
+            if let index = indexByName[key] {
+                result[index] = result[index].merging(with: creator)
+            } else if let index = indexById[creator.id] {
+                result[index] = result[index].merging(with: creator)
+            } else {
+                indexByName[key] = result.count
+                indexById[creator.id] = result.count
+                result.append(creator)
+            }
+        }
+        return result
     }
 }
 
@@ -145,7 +275,7 @@ struct SourceCapabilities: Hashable {
     var featuredShelf: Bool = false
 }
 
-enum SourceError: LocalizedError, Equatable {
+enum SourceError: LocalizedError, Equatable, Sendable {
     case disabled(String)
     case unsupported
     case notFound

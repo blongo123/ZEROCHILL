@@ -10,7 +10,7 @@ final class OnlyHavenSource: SourceAdapter {
     private let config: SourceConfig.OnlyHaven
     private let global: SourceConfig.GlobalSettings
     private let client: HTTPClient
-    private let pageSize = 24
+    private let pageSize = 50
 
     private static let defaultCategoryValues: [String: String] = [
         "women": "woman",
@@ -136,9 +136,14 @@ final class OnlyHavenSource: SourceAdapter {
         ])
         guard let target = endpoint(route) else { throw SourceError.parsing("creator posts route") }
         let result = try await client.fetch(target, headers: requestHeaders, timeout: timeout, retries: config.retryCount)
-        let items = parsePostsJSON(result.data, creator: creator)
-        let hasMore = items.count >= pageSize || (safePage == 1 && items.count >= 6)
-        return SourcePage(items: items, hasMore: hasMore && !items.isEmpty, nextPage: items.isEmpty ? nil : safePage + 1)
+        let parsed = parsePostsJSON(result.data, creator: creator)
+        let hasMore: Bool
+        if let total = parsed.total {
+            hasMore = offset + parsed.posts < total && !parsed.items.isEmpty
+        } else {
+            hasMore = parsed.posts >= pageSize && !parsed.items.isEmpty
+        }
+        return SourcePage(items: parsed.items, hasMore: hasMore, nextPage: parsed.items.isEmpty ? nil : safePage + 1)
     }
 
     func resolveMedia(for item: MediaItem) async throws -> [ResolvedMedia] {
@@ -146,7 +151,7 @@ final class OnlyHavenSource: SourceAdapter {
             throw SourceError.parsing("OnlyHaven items need a direct media URL")
         }
         let referer = item.pageURL ?? config.baseUrl
-        let kind: MediaKind = isDirectVideoURL(direct) ? .video : (direct.lowercased().contains(".gif") ? .animated : .image)
+        let kind: MediaKind = item.kind
         return [ResolvedMedia(url: direct, kind: kind, headers: mediaHeaders(referer: referer), referer: referer, label: nil)]
     }
 
@@ -208,15 +213,17 @@ final class OnlyHavenSource: SourceAdapter {
         return result
     }
 
-    private func parsePostsJSON(_ data: Data, creator: CreatorItem) -> [MediaItem] {
+    private func parsePostsJSON(_ data: Data, creator: CreatorItem) -> (items: [MediaItem], posts: Int, total: Int?) {
         guard let root = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
-            return []
+            return ([], 0, nil)
         }
         var rows: [Any] = []
+        var total: Int?
         if let array = root as? [Any] {
             rows = array
         } else if let object = root as? [String: Any] {
-            if let success = object["success"] as? Bool, success == false { return [] }
+            if let success = object["success"] as? Bool, success == false { return ([], 0, nil) }
+            if let number = object["total"] as? NSNumber { total = number.intValue }
             for key in ["posts", "items", "results", "data"] {
                 if let array = object[key] as? [Any] {
                     rows = array
@@ -227,8 +234,8 @@ final class OnlyHavenSource: SourceAdapter {
         var items: [MediaItem] = []
         var seen = Set<String>()
         for raw in rows {
-            guard items.count < 60, let post = raw as? [String: Any] else { continue }
-            var title = firstString(post, ["title", "caption", "name"])
+            guard items.count < 400, let post = raw as? [String: Any] else { continue }
+            var title = firstString(post, ["title", "captionText", "caption", "name"])
             if title.isEmpty { title = creator.name }
             var files: [[String: Any]] = []
             if let single = post["file"] as? [String: Any] { files.append(single) }
@@ -241,11 +248,29 @@ final class OnlyHavenSource: SourceAdapter {
             }
             for file in files {
                 guard let mediaURL = mediaURL(from: file) else { continue }
+                let lower = mediaURL.lowercased()
+                let fileKind = firstString(file, ["kind"]).lowercased()
+                let mime = firstString(file, ["mimeType", "mime_type", "mime"]).lowercased()
                 let video = isDirectVideoURL(mediaURL)
-                let kind: MediaKind = video ? .video : (mediaURL.lowercased().contains(".gif") ? .animated : .image)
-                guard video || isDirectImageURL(mediaURL) else { continue }
+                let audio = fileKind == "audio" || mime.hasPrefix("audio/") || isDirectAudioURL(mediaURL)
+                let kind: MediaKind
+                if audio {
+                    // Audio files play through the same AVPlayer path as video.
+                    kind = .video
+                } else if video {
+                    kind = .video
+                } else if lower.contains(".gif") {
+                    kind = .animated
+                } else {
+                    kind = .image
+                }
+                guard video || audio || isDirectImageURL(mediaURL) else { continue }
                 guard seen.insert(mediaURL).inserted else { continue }
                 let thumbnail = thumbnailURL(from: file)
+                var duration: Double?
+                if let number = file["durationMs"] as? NSNumber, number.doubleValue > 0 {
+                    duration = number.doubleValue / 1000.0
+                }
                 items.append(MediaItem(
                     title: title,
                     thumbnailURL: thumbnail,
@@ -255,12 +280,19 @@ final class OnlyHavenSource: SourceAdapter {
                     sourceID: id,
                     sourceName: displayName,
                     creator: creator.name,
-                    creatorID: creator.pageURL
+                    creatorID: creator.pageURL,
+                    durationSeconds: duration
                 ))
-                if items.count >= 60 { break }
+                if items.count >= 400 { break }
             }
         }
-        return items
+        return (items, rows.count, total)
+    }
+
+    private func isDirectAudioURL(_ raw: String) -> Bool {
+        let lower = raw.lowercased()
+        let path = lower.split(separator: "?").first.map(String.init) ?? lower
+        return [".mp3", ".m4a", ".wav", ".aac", ".ogg", ".opus", ".flac"].contains { path.hasSuffix($0) }
     }
 
     private func mediaURL(from file: [String: Any]) -> String? {

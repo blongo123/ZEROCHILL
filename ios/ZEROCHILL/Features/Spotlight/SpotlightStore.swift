@@ -146,9 +146,7 @@ final class SpotlightStore: ObservableObject {
     }
 
     private func append(_ outcome: SpotlightPage, query: String) {
-        for creator in outcome.creators where !results.creators.contains(where: { $0.id == creator.id }) {
-            results.creators.append(creator)
-        }
+        results.creators = CreatorItem.mergedList(results.creators + outcome.creators)
         for item in outcome.media where !results.media.contains(where: { $0.id == item.id }) {
             results.media.append(item)
         }
@@ -209,7 +207,10 @@ final class SpotlightStore: ObservableObject {
             }
         }
 
-        outcome.creators = SpotlightStore.stableSort(outcome.creators, order: order) { $0.sourceID }
+        // One entry per person: same-name results from every source are merged
+        // into one creator that keeps all of its media sources.
+        let sortedCreators = SpotlightStore.stableSort(outcome.creators, order: order) { $0.sourceID }
+        outcome.creators = CreatorItem.mergedList(sortedCreators)
         outcome.media = SpotlightStore.stableSort(outcome.media, order: order) { $0.sourceID }
         outcome.links = SpotlightStore.stableSort(outcome.links, order: order) { $0.sourceID }
         return outcome

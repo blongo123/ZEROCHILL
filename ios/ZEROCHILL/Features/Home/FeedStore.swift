@@ -20,6 +20,11 @@ final class FeedStore: ObservableObject {
     private var didRestore = false
     private var generation = 0
 
+    private struct FeedLoadResult: Sendable {
+        let items: [MediaItem]
+        let error: SourceError?
+    }
+
     init(feed: FeedKind = .chaos, registry: SourceRegistry = .shared, defaults: UserDefaults = .standard) {
         self.feed = feed
         self.registry = registry
@@ -44,6 +49,8 @@ final class FeedStore: ObservableObject {
         items = []
         nextPage = 1
         hasMore = true
+        isLoading = false
+        isLoadingMore = false
         errorMessage = nil
         currentItemID = nil
         didRestore = false
@@ -69,6 +76,8 @@ final class FeedStore: ObservableObject {
         items = []
         nextPage = 1
         hasMore = true
+        isLoading = false
+        isLoadingMore = false
         errorMessage = nil
         currentItemID = nil
         didRestore = false
@@ -163,17 +172,23 @@ final class FeedStore: ObservableObject {
         // All feed sources load at the same time so one slow source does not hold the page.
         var bucketsByIndex: [Int: [MediaItem]] = [:]
         var errorsByIndex: [Int: SourceError] = [:]
-        await withTaskGroup(of: (Int, [MediaItem], SourceError?).self) { group in
+        await withTaskGroup(of: (Int, FeedLoadResult).self) { group in
             for (offset, adapter) in adapters.enumerated() {
                 let kind = kinds[((page - 1) + offset) % kinds.count]
+                let name = adapter.displayName
                 group.addTask {
-                    let loaded = await FeedStore.loadList(adapter: adapter, kind: kind, page: page)
-                    return (offset, loaded.items, loaded.error)
+                    let loaded = await FeedStore.withTimeout(
+                        12,
+                        fallback: FeedLoadResult(items: [], error: .network("\(name) took too long to answer."))
+                    ) {
+                        await FeedStore.loadList(adapter: adapter, kind: kind, page: page)
+                    }
+                    return (offset, loaded)
                 }
             }
             for await result in group {
-                if !result.1.isEmpty { bucketsByIndex[result.0] = result.1 }
-                if let error = result.2 { errorsByIndex[result.0] = error }
+                if !result.1.items.isEmpty { bucketsByIndex[result.0] = result.1.items }
+                if let error = result.1.error { errorsByIndex[result.0] = error }
             }
         }
         var buckets: [[MediaItem]] = []
@@ -217,16 +232,22 @@ final class FeedStore: ObservableObject {
         // Category creators and their first pages load at the same time.
         var results: [Int: [MediaItem]] = [:]
         var errors: [Int: SourceError] = [:]
-        await withTaskGroup(of: (Int, [MediaItem], SourceError?).self) { group in
+        await withTaskGroup(of: (Int, FeedLoadResult).self) { group in
             for (index, adapter) in adapters.enumerated() {
+                let name = adapter.displayName
                 group.addTask {
-                    let loaded = await FeedStore.loadCategoryPosts(adapter: adapter, token: token, page: page)
-                    return (index, loaded.items, loaded.error)
+                    let loaded = await FeedStore.withTimeout(
+                        14,
+                        fallback: FeedLoadResult(items: [], error: .network("\(name) took too long to answer."))
+                    ) {
+                        await FeedStore.loadCategoryPosts(adapter: adapter, token: token, page: page)
+                    }
+                    return (index, loaded)
                 }
             }
             for await result in group {
-                if !result.1.isEmpty { results[result.0] = result.1 }
-                if let error = result.2 { errors[result.0] = error }
+                if !result.1.items.isEmpty { results[result.0] = result.1.items }
+                if let error = result.1.error { errors[result.0] = error }
             }
         }
         var collected: [MediaItem] = []
@@ -237,30 +258,47 @@ final class FeedStore: ObservableObject {
         return collected
     }
 
-    private nonisolated static func loadList(adapter: SourceAdapter, kind: ListKind, page: Int) async -> (items: [MediaItem], error: SourceError?) {
-        do {
-            let result = try await adapter.listMedia(kind: kind, page: page)
-            return (result.items, nil)
-        } catch let error as SourceError {
-            if case .unsupported = error { return ([], nil) }
-            return ([], error)
-        } catch {
-            return ([], .network(error.localizedDescription))
+    private nonisolated static func withTimeout(
+        _ seconds: Double,
+        fallback: FeedLoadResult,
+        _ operation: @escaping @Sendable () async -> FeedLoadResult
+    ) async -> FeedLoadResult {
+        await withTaskGroup(of: FeedLoadResult.self) { group in
+            group.addTask { await operation() }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return fallback
+            }
+            let first = await group.next() ?? fallback
+            group.cancelAll()
+            return first
         }
     }
 
-    private nonisolated static func loadCategoryPosts(adapter: SourceAdapter, token: String, page: Int) async -> (items: [MediaItem], error: SourceError?) {
+    private nonisolated static func loadList(adapter: SourceAdapter, kind: ListKind, page: Int) async -> FeedLoadResult {
+        do {
+            let result = try await adapter.listMedia(kind: kind, page: page)
+            return FeedLoadResult(items: result.items, error: nil)
+        } catch let error as SourceError {
+            if case .unsupported = error { return FeedLoadResult(items: [], error: nil) }
+            return FeedLoadResult(items: [], error: error)
+        } catch {
+            return FeedLoadResult(items: [], error: .network(error.localizedDescription))
+        }
+    }
+
+    private nonisolated static func loadCategoryPosts(adapter: SourceAdapter, token: String, page: Int) async -> FeedLoadResult {
         do {
             let creatorsPage = try await adapter.categoryCreators(category: token, page: page)
-            if creatorsPage.items.isEmpty { return ([], nil) }
-            let creators = Array(creatorsPage.items.prefix(8))
+            if creatorsPage.items.isEmpty { return FeedLoadResult(items: [], error: nil) }
+            let creators = Array(creatorsPage.items.prefix(12))
             var postsByIndex: [Int: [MediaItem]] = [:]
             await withTaskGroup(of: (Int, [MediaItem]).self) { group in
                 for (index, creator) in creators.enumerated() {
                     group.addTask {
                         let mediaPage = try? await adapter.creatorMedia(creator: creator, page: 1)
-                        let videos = (mediaPage?.items ?? []).filter { $0.kind == .video }
-                        return (index, Array(videos.prefix(6)))
+                        // Include images, videos and audio from each creator.
+                        return (index, Array((mediaPage?.items ?? []).prefix(8)))
                     }
                 }
                 for await result in group {
@@ -271,12 +309,12 @@ final class FeedStore: ObservableObject {
             for index in creators.indices {
                 if let posts = postsByIndex[index] { postsByCreator.append(posts) }
             }
-            return (FeedStore.roundRobin(postsByCreator), nil)
+            return FeedLoadResult(items: FeedStore.roundRobin(postsByCreator), error: nil)
         } catch let error as SourceError {
-            if case .unsupported = error { return ([], nil) }
-            return ([], error)
+            if case .unsupported = error { return FeedLoadResult(items: [], error: nil) }
+            return FeedLoadResult(items: [], error: error)
         } catch {
-            return ([], .network(error.localizedDescription))
+            return FeedLoadResult(items: [], error: .network(error.localizedDescription))
         }
     }
 
