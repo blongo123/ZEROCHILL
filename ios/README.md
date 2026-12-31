@@ -91,8 +91,6 @@ archive in Xcode with your team and install over the cable. The profile lasts on
   strength, motion and haptics settings, text size, system font, 6-tab floating glass tab bar
   (Home, Shows, OnlyFap, Spotlight, Library, More), splash, 18+ age gate, onboarding.
 - **Sources** (`Sources/SourceAdapter.swift`, one file per source):
-  - Fapello: creator search, listings (New / Hot / Popular), creator galleries, post detail and
-    video resolve.
   - OnlyHaven (cum.st): creator search, category creators, creator posts (JSON API, media built
     from `storageKey` + variant names), direct media resolve, creator avatars.
   - Pawchive (pawchive.pw): public JSON API. Creator search from the cached creator catalog
@@ -101,8 +99,11 @@ archive in Xcode with your team and install over the cable. The profile lasts on
   - LeakGallery (leakgallery.com): listings from the site state (`ng-state` JSON): New (home),
     Hot (most liked), Popular (trending); creator search via the public search endpoint; creator
     galleries (first page of the creator profile); direct CDN videos, images and thumbnails.
+  - CoomerFans (coomerfans.com): creator search (`/?q=`), creator galleries (`/u/<service>/<id>/<name>`,
+    30 posts per page), all images and videos of each post, and pasted post/creator links.
   - Bunkr (link-based): `/a/` albums and `/f/` files from pasted links (Spotlight and Source Debug).
-  - Not ported: Kaotic, WikiFeetX, BaddieHub (their config entries stay in the bundled JSON).
+  - Removed: Fapello (its config entry stays in the bundled JSON disabled so older remote
+    configs still decode). Not ported: Kaotic, WikiFeetX, BaddieHub.
 - **Loading speed and reliability**: feed, Shows, OnlyFap and creator-posts requests run in
   parallel; OnlyFap publishes shelves as each request finishes; Spotlight caps every source at
   8 seconds; HTTP 401/403 fail fast instead of retrying; thumbnails use an in-memory cache with a
@@ -143,18 +144,20 @@ archive in Xcode with your team and install over the cable. The profile lasts on
 - ZEROCHILL ID is account and profile only. Social feeds, comments, followers and push
   notifications are not included. No new backend was created.
 - Remote source config and ZEROCHILL ID stay off until `SupabasePublishableKey` is filled in.
-- OnlyHaven, Pawchive, LeakGallery and Bunkr parsing follow the sites as observed on
-  2026-12-31; sites can change their markup or API at any time. Bunkr is link-based only (no
-  Balbums search). Fapello returns a Cloudflare challenge on some networks and regions; nothing
-  in the app can bypass that.
+- OnlyHaven, Pawchive, LeakGallery, CoomerFans and Bunkr parsing follow the sites as observed
+  on 2026-12-31; sites can change their markup or API at any time. Bunkr is link-based only (no
+  Balbums search). CoomerFans shows a browser check (HTTP 503 challenge) on some networks and
+  regions; nothing in the app can bypass that. A CoomerFans request has no media feed; it
+  searches creators, and each creator gallery page reads the post pages to list every image and
+  video.
 - LeakGallery pages do not expose working page numbers, so galleries show the first profile
   page (about 40 items) and "load more" stops there. Pawchive creator search needs the large
   creator catalog (about 3 MB compressed), downloaded once and then cached for 5 minutes in
   memory and on disk.
 - Gallery GIF items show a still frame (SwiftUI `Image` does not animate GIFs).
 - Picture-in-picture and background downloads need a real device to confirm.
-- Fapello thumbnails in grids use `AsyncImage` without a Referer header; if a CDN rejects them,
-  the placeholder shows and the gallery viewer still loads the full image with headers.
+- CoomerFans media is served from `img*.coomerfans.com`; the app sends the post page as the
+  Referer, but the CDN may reject requests from some networks.
 - Only listing sources with feed capability feed Chaos; category feeds depend on OnlyHaven.
 
 ## Project layout
@@ -168,7 +171,7 @@ ios/
     Core/Persistence/             settings, resume store
     Core/Utilities/               app config, diagnostics, download paths, image fetcher
     Data/                         SwiftData models, LibraryStore, BackupService
-    Sources/                      config, HTTP, HTML, adapters (Fapello, OnlyHaven, Bunkr), registry
+    Sources/                      config, HTTP, HTML, adapters (OnlyHaven, Bunkr, Pawchive, LeakGallery, CoomerFans), registry
     Player/                       AVPlayer view model, surface, screen
     Features/                     Onboarding, Home, Shows, OnlyFap, Spotlight, Library, Downloads,
                                   More, Account

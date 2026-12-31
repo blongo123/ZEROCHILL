@@ -183,7 +183,7 @@ struct SourceDebugView: View {
 
     private var testerSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionTitle(title: "Test source", subtitle: "Runs against the active Fapello config")
+            SectionTitle(title: "Test source", subtitle: "Runs against the first enabled adapter")
             VStack(alignment: .leading, spacing: 12) {
                 Picker("Mode", selection: $mode) {
                     ForEach(Mode.allCases) { item in

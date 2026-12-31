@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "configVersion": 6,
-  "updatedAt": "2026-12-31T02:45:00Z",
+  "configVersion": 7,
+  "updatedAt": "2026-12-31T06:20:00Z",
   "global": {
     "sourceKillSwitchesEnabled": true,
     "fallbacksEnabled": true
   },
   "sources": {
     "fapello": {
-      "enabled": true,
+      "enabled": false,
       "baseUrl": "https://fapello.com/",
       "fallbackDomains": [],
       "userAgent": "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36",
@@ -272,6 +272,19 @@
       "refererOverride": "",
       "requestTimeoutMs": 12000,
       "retryCount": 1
+    },
+    "coomerfans": {
+      "enabled": true,
+      "baseUrl": "https://coomerfans.com/",
+      "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+      "requestHeaders": {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9"
+      },
+      "refererOverride": "",
+      "requestTimeoutMs": 15000,
+      "retryCount": 1,
+      "pageSize": 30
     }
   }
 }

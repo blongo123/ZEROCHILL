@@ -40,6 +40,7 @@ struct SourceConfig: Codable {
         var baddiehub: BaddieHub
         var pawchive: Pawchive
         var leakgallery: LeakGallery
+        var coomerfans: CoomerFans
     }
 
     struct Fapello: Codable {
@@ -252,6 +253,17 @@ struct SourceConfig: Codable {
         var requestTimeoutMs: Int
         var retryCount: Int
     }
+
+    struct CoomerFans: Codable {
+        var enabled: Bool
+        var baseUrl: String
+        var userAgent: String
+        var requestHeaders: [String: String]
+        var refererOverride: String
+        var requestTimeoutMs: Int
+        var retryCount: Int
+        var pageSize: Int
+    }
 }
 
 // MARK: - Loading and validation
@@ -336,6 +348,7 @@ extension SourceConfig {
         try Self.validateBaddieHub(sources.baddiehub)
         try Self.validatePawchive(sources.pawchive)
         try Self.validateLeakGallery(sources.leakgallery)
+        try Self.validateCoomerFans(sources.coomerfans)
     }
 
     private static func validateFapello(_ value: Fapello) throws {
@@ -520,6 +533,19 @@ extension SourceConfig {
         try checkOptionalHttps(value.refererOverride, "\(p).refererOverride")
         try checkTimeout(value.requestTimeoutMs, "\(p).requestTimeoutMs")
         try checkRetry(value.retryCount, "\(p).retryCount")
+    }
+
+    private static func validateCoomerFans(_ value: CoomerFans) throws {
+        let p = "sources.coomerfans"
+        try checkHttpsBase(value.baseUrl, "\(p).baseUrl")
+        try checkUserAgent(value.userAgent, "\(p).userAgent")
+        try checkHeaders(value.requestHeaders, "\(p).requestHeaders")
+        try checkOptionalHttps(value.refererOverride, "\(p).refererOverride")
+        try checkTimeout(value.requestTimeoutMs, "\(p).requestTimeoutMs")
+        try checkRetry(value.retryCount, "\(p).retryCount")
+        guard value.pageSize >= 10, value.pageSize <= 60 else {
+            throw SourceConfigError(message: "\(p).pageSize must be between 10 and 60.")
+        }
     }
 
     // MARK: Validation helpers

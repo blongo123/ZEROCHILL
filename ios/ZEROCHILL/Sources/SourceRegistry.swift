@@ -26,11 +26,11 @@ final class SourceRegistry: ObservableObject {
             return
         }
         var list: [SourceAdapter] = []
-        list.append(FapelloSource(config: config.sources.fapello, global: config.global))
         list.append(OnlyHavenSource(config: config.sources.onlyhaven, global: config.global))
         list.append(BunkrSource(config: config.sources.bunkr, global: config.global))
         list.append(PawchiveSource(config: config.sources.pawchive, global: config.global))
         list.append(LeakGallerySource(config: config.sources.leakgallery, global: config.global))
+        list.append(CoomerFansSource(config: config.sources.coomerfans, global: config.global))
         adapters = list
     }
 

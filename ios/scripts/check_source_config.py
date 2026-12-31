@@ -24,6 +24,7 @@ SOURCE_STRUCT = {
     "baddiehub": "BaddieHub",
     "pawchive": "Pawchive",
     "leakgallery": "LeakGallery",
+    "coomerfans": "CoomerFans",
 }
 
 DICT_FIELDS = {"requestHeaders", "ajaxHeaders", "categoryValues"}
