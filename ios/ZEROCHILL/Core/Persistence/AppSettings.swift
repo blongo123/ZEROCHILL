@@ -3,6 +3,22 @@ import Combine
 
 /// App preferences and onboarding state. Everything is stored in UserDefaults.
 final class AppSettings: ObservableObject {
+    /// Reads the Wi-Fi only download preference without needing the settings object.
+    nonisolated static func wifiOnlyDownloadsEnabled() -> Bool {
+        UserDefaults.standard.bool(forKey: "zc.settings.downloadsWifiOnly")
+    }
+
+    /// Reads the Smart Cache preference without needing the settings object.
+    nonisolated static func smartCacheEnabledPreference() -> Bool {
+        UserDefaults.standard.bool(forKey: "zc.settings.smartCacheEnabled")
+    }
+
+    /// Reads the Smart Cache batch size without needing the settings object.
+    nonisolated static func smartCacheBatchSizePreference() -> Int {
+        let batch = UserDefaults.standard.integer(forKey: "zc.settings.smartCacheBatchSize")
+        return batch > 0 ? min(max(batch, 4), 30) : 10
+    }
+
     private enum Keys {
         static let ageConfirmed = "zc.settings.ageConfirmed"
         static let ageConfirmedAt = "zc.settings.ageConfirmedAt"

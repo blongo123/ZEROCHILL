@@ -49,6 +49,7 @@ struct PlayerScreen: View {
     @State private var skipFeedback: String?
     @State private var skipFeedbackTask: Task<Void, Never>?
     @State private var showSave = false
+    @State private var downloadAlert: String?
 
     private let speeds: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
 
@@ -73,6 +74,11 @@ struct PlayerScreen: View {
         .sheet(isPresented: $showSave) {
             MediaSaveSheet(item: request.item)
                 .environmentObject(theme)
+        }
+        .alert("Download", isPresented: Binding(get: { downloadAlert != nil }, set: { if !$0 { downloadAlert = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(downloadAlert ?? "")
         }
         .task {
             await prepare()
@@ -285,6 +291,13 @@ struct PlayerScreen: View {
                     scheduleHideControls()
                 } label: {
                     controlIcon(model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", label: model.isMuted ? "Unmute" : "Mute")
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    startDownload()
+                } label: {
+                    controlIcon("arrow.down.circle", label: "Download video")
                 }
                 .buttonStyle(.plain)
 
@@ -512,6 +525,29 @@ struct PlayerScreen: View {
     private func close() {
         model.tearDown()
         dismiss()
+    }
+
+    private func startDownload() {
+        hideTask?.cancel()
+        guard index < playlist.count else {
+            downloadAlert = "No video is loaded yet. Try again in a moment."
+            return
+        }
+        let media = playlist[index]
+        guard let url = URL(string: media.url), url.scheme?.lowercased() != "file" else {
+            downloadAlert = "This file is already stored on this device."
+            return
+        }
+        switch DownloadManager.shared.enqueue(item: request.item, media: media) {
+        case .started:
+            theme.successFeedback()
+            downloadAlert = "Download started. Track it in Library › Downloads."
+        case .duplicate:
+            downloadAlert = "This video is already downloading or downloaded."
+        case .failed(let message):
+            downloadAlert = message
+        }
+        scheduleHideControls()
     }
 
     private func toggleControls() {

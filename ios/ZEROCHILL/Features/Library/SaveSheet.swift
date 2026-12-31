@@ -13,6 +13,7 @@ struct MediaSaveSheet: View {
     @State private var message: String?
     @State private var showNewCollection = false
     @State private var newCollectionName = ""
+    @State private var isPreparingDownload = false
 
     var body: some View {
         let _ = library.revision
@@ -43,6 +44,13 @@ struct MediaSaveSheet: View {
                         }
                     }
                     .glassSurface(20)
+
+                    if item.kind == .video {
+                        VStack(spacing: 0) {
+                            downloadRow
+                        }
+                        .glassSurface(20)
+                    }
 
                     SectionTitle(title: "Collections", subtitle: "Add to a named collection")
                     VStack(spacing: 0) {
@@ -173,6 +181,34 @@ struct MediaSaveSheet: View {
         .buttonStyle(.plain)
     }
 
+    private var downloadRow: some View {
+        let existing = existingDownloadState()
+        return Button {
+            startDownload(existing: existing)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: existing == .completed ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(existing == nil ? theme.palette.accent : theme.palette.success)
+                    .frame(width: 26)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Download video")
+                        .font(theme.font(size: 15, weight: .semibold))
+                        .foregroundStyle(theme.palette.textPrimary)
+                    Text(downloadSubtitle(existing))
+                        .font(theme.font(size: 12))
+                        .foregroundStyle(theme.palette.textMuted)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isPreparingDownload)
+    }
+
     private var divider: some View {
         Rectangle()
             .fill(theme.palette.divider)
@@ -212,6 +248,65 @@ struct MediaSaveSheet: View {
         let added = library.addToCollection(item, collectionID: collection.id)
         message = added ? "Added to “\(collection.name)”." : "Could not add to “\(collection.name)”."
         if added { theme.successFeedback() }
+    }
+
+    private func existingDownloadState() -> DownloadState? {
+        let matches = library.downloads().filter { $0.itemID == item.id }
+        if matches.contains(where: { $0.stateRaw == DownloadState.completed.rawValue }) {
+            return .completed
+        }
+        if let active = matches.first(where: { $0.stateRaw == DownloadState.running.rawValue || $0.stateRaw == DownloadState.queued.rawValue }) {
+            return DownloadState(rawValue: active.stateRaw) ?? .queued
+        }
+        return nil
+    }
+
+    private func downloadSubtitle(_ state: DownloadState?) -> String {
+        if isPreparingDownload { return "Preparing download…" }
+        switch state {
+        case .completed?:
+            return "Saved on this device. See Library › Downloads."
+        case .running?, .queued?:
+            return "Already downloading. See Library › Downloads."
+        default:
+            return "Keep an offline copy in Files › ZEROCHILL › Downloads"
+        }
+    }
+
+    private func startDownload(existing: DownloadState?) {
+        if let existing = existing {
+            message = existing == .completed ? "This video is already downloaded." : "This video is already downloading."
+            return
+        }
+        guard !isPreparingDownload else { return }
+        isPreparingDownload = true
+        message = nil
+        Task {
+            defer { isPreparingDownload = false }
+            guard let adapter = SourceRegistry.shared.adapter(id: item.sourceID) else {
+                message = "The source for this item is not available."
+                return
+            }
+            do {
+                let resolved = try await adapter.resolveMedia(for: item)
+                let candidates = resolved.filter { $0.kind == .video }
+                guard let media = candidates.first ?? resolved.first else {
+                    message = "No downloadable video was found for this item."
+                    return
+                }
+                switch DownloadManager.shared.enqueue(item: item, media: media) {
+                case .started:
+                    message = "Download started. Track it in Library › Downloads."
+                    theme.successFeedback()
+                case .duplicate:
+                    message = "This video is already downloading or downloaded."
+                case .failed(let error):
+                    message = error
+                }
+            } catch {
+                message = error.localizedDescription
+            }
+        }
     }
 
     private func createCollection() {

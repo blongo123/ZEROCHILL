@@ -4,6 +4,7 @@ import SwiftData
 
 @main
 struct ZEROCHILLApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     private let container: ModelContainer
     @StateObject private var settings = AppSettings()
     @StateObject private var theme = AppTheme()

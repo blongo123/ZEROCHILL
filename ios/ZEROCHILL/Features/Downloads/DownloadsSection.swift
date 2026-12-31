@@ -1,14 +1,18 @@
 import SwiftUI
 
-/// Downloads list used inside the Library tab. Shows each saved file with state and a play button.
+/// Downloads list used inside the Library tab. Shows live progress, cancel, retry, delete
+/// and plays completed files from Documents/Downloads without a connection.
 @MainActor
 struct DownloadsSection: View {
     @EnvironmentObject private var theme: AppTheme
     @StateObject private var library = LibraryStore.shared
+    @StateObject private var downloads = DownloadManager.shared
     @State private var playback: PlaybackRequest?
+    @State private var alertMessage: String?
 
     var body: some View {
         let _ = library.revision
+        let _ = downloads.progress
         let records = library.downloads()
         VStack(alignment: .leading, spacing: 10) {
             if records.isEmpty {
@@ -27,6 +31,11 @@ struct DownloadsSection: View {
             PlayerScreen(request: request)
                 .environmentObject(theme)
         }
+        .alert("Download", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(alertMessage ?? "")
+        }
     }
 
     private func downloadRow(_ record: DownloadedItem) -> some View {
@@ -34,10 +43,13 @@ struct DownloadsSection: View {
         let fileURL = record.localFileName.map { DownloadPaths.fileURL(fileName: $0) }
         let fileExists = fileURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         let canPlay = state == .completed && fileExists
+        let fraction = downloads.progress[record.id]
         return HStack(spacing: 8) {
             Button {
                 if canPlay {
                     playLocal(record)
+                } else if state == .completed {
+                    alertMessage = "The file is missing from Documents/Downloads. Delete this entry and download again."
                 } else {
                     openRemote(record)
                 }
@@ -56,16 +68,25 @@ struct DownloadsSection: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .background(theme.palette.raised)
 
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(record.title.isEmpty ? "Untitled" : record.title)
                             .font(theme.font(size: 14, weight: .semibold))
                             .foregroundStyle(theme.palette.textPrimary)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
-                        Text(subtitle(record: record, state: state, canPlay: canPlay))
-                            .font(theme.font(size: 12))
-                            .foregroundStyle(state == .failed ? theme.palette.destructive : theme.palette.textMuted)
-                            .lineLimit(2)
+                        if state == .running, let fraction = fraction {
+                            ProgressView(value: min(max(fraction, 0), 1))
+                                .tint(theme.palette.accent)
+                            Text("\(Int((min(max(fraction, 0), 1) * 100).rounded()))% · \(sizeText(record.totalBytes))")
+                                .font(theme.font(size: 11))
+                                .foregroundStyle(theme.palette.textMuted)
+                        } else {
+                            Text(subtitle(record: record, state: state, canPlay: canPlay))
+                                .font(theme.font(size: 12))
+                                .foregroundStyle(state == .failed ? theme.palette.destructive : theme.palette.textMuted)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
                     }
                     Spacer(minLength: 0)
                 }
@@ -75,19 +96,49 @@ struct DownloadsSection: View {
             }
             .buttonStyle(.plain)
 
-            Button(role: .destructive) {
-                theme.tapFeedback()
-                delete(record)
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(theme.palette.textMuted)
-                    .frame(width: 38, height: 38)
-                    .background(theme.palette.raised, in: Circle())
+            VStack(spacing: 6) {
+                if state == .running {
+                    Button {
+                        theme.tapFeedback()
+                        downloads.cancel(recordID: record.id)
+                    } label: {
+                        rowIcon("xmark")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel download")
+                } else if state == .failed || state == .canceled {
+                    Button {
+                        theme.tapFeedback()
+                        retry(record)
+                    } label: {
+                        rowIcon("arrow.clockwise")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Retry download")
+                }
+                Button(role: .destructive) {
+                    theme.tapFeedback()
+                    downloads.delete(record: record)
+                } label: {
+                    rowIcon("trash")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Delete download")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Delete download")
         }
+    }
+
+    private func rowIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(theme.palette.textMuted)
+            .frame(width: 36, height: 36)
+            .background(theme.palette.raised, in: Circle())
+    }
+
+    private func sizeText(_ bytes: Double) -> String {
+        guard bytes > 0 else { return "Downloading" }
+        return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
     private func subtitle(record: DownloadedItem, state: DownloadState, canPlay: Bool) -> String {
@@ -99,15 +150,29 @@ struct DownloadsSection: View {
             }
             return "File is missing. Delete this entry and download again."
         case .failed:
-            return record.errorMessage ?? "Download failed."
+            return record.errorMessage ?? "Download failed. Tap retry."
         case .running:
-            return "Downloading… \(size ?? "")"
+            return "Downloading…"
         case .queued:
             return "Queued…"
         case .paused:
             return "Paused \(size ?? "")"
         case .canceled:
-            return "Canceled. Tap to open the source item."
+            return "Canceled. Tap retry or delete."
+        }
+    }
+
+    private func retry(_ record: DownloadedItem) {
+        Task {
+            let result = await downloads.retry(record: record)
+            switch result {
+            case .started:
+                theme.successFeedback()
+            case .duplicate:
+                alertMessage = "This item is already downloading or downloaded."
+            case .failed(let message):
+                alertMessage = message
+            }
         }
     }
 
@@ -141,13 +206,5 @@ struct DownloadsSection: View {
             creator: record.creator
         )
         playback = PlaybackRequest(item: item)
-    }
-
-    private func delete(_ record: DownloadedItem) {
-        if let fileName = record.localFileName {
-            let url = DownloadPaths.fileURL(fileName: fileName)
-            try? FileManager.default.removeItem(at: url)
-        }
-        library.deleteDownload(record)
     }
 }
