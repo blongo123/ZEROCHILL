@@ -160,6 +160,7 @@ struct SmartCacheView: View {
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 26)
+            .readableWidth(800)
         }
         .scrollIndicators(.hidden)
         .background(theme.palette.background.ignoresSafeArea())

@@ -107,6 +107,7 @@ struct LibraryBackupView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .padding(.bottom, 24)
+                .readableWidth(720)
             }
             .scrollIndicators(.hidden)
             .background(theme.palette.background.ignoresSafeArea())

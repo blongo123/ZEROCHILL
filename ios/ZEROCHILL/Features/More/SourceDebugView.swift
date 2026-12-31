@@ -92,6 +92,7 @@ struct SourceDebugView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 30)
+            .readableWidth(860)
         }
         .scrollIndicators(.hidden)
         .background(theme.palette.background.ignoresSafeArea())

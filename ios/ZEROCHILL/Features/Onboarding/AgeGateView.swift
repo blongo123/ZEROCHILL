@@ -73,6 +73,7 @@ struct AgeGateView: View {
                 .padding(.bottom, 30)
             }
             .padding(.horizontal, 22)
+            .readableWidth(580)
         }
         .scrollIndicators(.hidden)
         .background(theme.palette.background.ignoresSafeArea())

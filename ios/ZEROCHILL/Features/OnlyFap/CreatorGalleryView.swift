@@ -204,6 +204,7 @@ struct CreatorGalleryView: View {
 
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var theme: AppTheme
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @StateObject private var store: CreatorGalleryStore
     @State private var isFavorite = false
     @State private var viewerItem: MediaItem?
@@ -243,6 +244,7 @@ struct CreatorGalleryView: View {
             .padding(.horizontal, 12)
             .padding(.top, 8)
             .padding(.bottom, 24)
+            .readableWidth(1180)
         }
         .scrollIndicators(.hidden)
         .background(theme.palette.background.ignoresSafeArea())
@@ -298,8 +300,14 @@ struct CreatorGalleryView: View {
     }
 
     private var grid: some View {
-        let count = max(2, min(settings.gridColumns, 3))
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: count)
+        let columns: [GridItem]
+        if sizeClass == .regular {
+            // iPad and landscape: fill the width with more, evenly sized tiles.
+            columns = [GridItem(.adaptive(minimum: 168), spacing: 6)]
+        } else {
+            let count = max(2, min(settings.gridColumns, 3))
+            columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: count)
+        }
         return LazyVGrid(columns: columns, spacing: 6) {
             ForEach(store.items) { item in
                 Button {

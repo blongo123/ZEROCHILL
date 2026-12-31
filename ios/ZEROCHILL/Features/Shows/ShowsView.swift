@@ -12,7 +12,12 @@ enum ShowsRoute: Hashable {
 struct ShowsTab: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var theme: AppTheme
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @StateObject private var store = ShowsStore()
+
+    private var heroHeight: CGFloat {
+        sizeClass == .regular ? 300 : 210
+    }
     @Query(sort: \HistoryItem.watchedAt, order: .reverse) private var history: [HistoryItem]
     @State private var selectedKind: ListKind?
 
@@ -79,6 +84,7 @@ struct ShowsTab: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 20)
+                .readableWidth(980)
             }
             .scrollIndicators(.hidden)
             .background(theme.palette.background.ignoresSafeArea())
@@ -114,7 +120,7 @@ struct ShowsTab: View {
             ZStack(alignment: .bottomLeading) {
                 RemoteImage(url: URL(string: item.thumbnailURL ?? ""))
                     .frame(maxWidth: .infinity)
-                    .frame(height: 210)
+                    .frame(height: heroHeight)
                     .clipped()
                 LinearGradient(
                     colors: [Color.clear, Color.black.opacity(0.88)],
@@ -140,7 +146,7 @@ struct ShowsTab: View {
                 }
                 .padding(14)
             }
-            .frame(height: 210)
+            .frame(height: heroHeight)
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)

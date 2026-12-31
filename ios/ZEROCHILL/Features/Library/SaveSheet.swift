@@ -108,6 +108,7 @@ struct MediaSaveSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .padding(.bottom, 24)
+                .readableWidth(640)
             }
             .scrollIndicators(.hidden)
             .background(theme.palette.background.ignoresSafeArea())

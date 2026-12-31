@@ -16,7 +16,8 @@ notice are built in.
 
 - Mac with Xcode 16 or newer (the project uses synchronized folders and `objectVersion = 77`).
 - Internet access on the first build so Xcode can resolve the two Swift packages.
-- iPhone or iPad on iOS 17 or newer.
+- iPhone or iPad on iOS 17 or newer. The app is universal: on iPad the layout centers
+  readable content, shows more gallery columns and scales hero cards.
 
 The project was written on a Linux machine without Xcode. It has **not** been compiled, run in a
 simulator or archived yet. Every build step below must be done on a Mac.
@@ -59,9 +60,9 @@ The script prints the file size and SHA-256 checksum at the end. Keep `ios/build
 
 Free Apple ID (AltStore / SideStore):
 
-1. Install AltServer (Windows/Mac) and AltStore on the iPhone, or SideStore with a pairing file.
+1. Install AltServer (Windows/Mac) and AltStore on the iPhone or iPad, or SideStore with a pairing file.
    Sign both with the same Apple ID.
-2. Put `ZEROCHILL.ipa` on the iPhone (AirDrop, Files or iCloud Drive), or serve it from AltServer.
+2. Put `ZEROCHILL.ipa` on the iPhone or iPad (AirDrop, Files or iCloud Drive), or serve it from AltServer.
 3. In AltStore: My Apps → + → choose `ZEROCHILL.ipa`. In SideStore: Browse/My Apps → +.
 4. With a free Apple ID the app must be refreshed every 7 days, you can keep at most 3 sideloaded
    apps, and the free provisioning profile needs a unique bundle ID if a conflict is reported.

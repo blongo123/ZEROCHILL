@@ -26,6 +26,7 @@ struct OnlyFapTab: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 16)
+                .readableWidth(1040)
             }
             .scrollIndicators(.hidden)
             .background(theme.palette.background.ignoresSafeArea())

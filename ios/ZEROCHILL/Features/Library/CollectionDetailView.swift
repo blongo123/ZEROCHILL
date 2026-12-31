@@ -57,6 +57,7 @@ struct CollectionDetailView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 24)
+            .readableWidth(860)
         }
         .scrollIndicators(.hidden)
         .background(theme.palette.background.ignoresSafeArea())

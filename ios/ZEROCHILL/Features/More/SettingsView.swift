@@ -65,6 +65,7 @@ struct SettingsView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 30)
+            .readableWidth(780)
         }
         .scrollIndicators(.hidden)
         .background(theme.palette.background.ignoresSafeArea())

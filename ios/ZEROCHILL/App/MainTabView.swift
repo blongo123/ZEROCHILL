@@ -38,6 +38,7 @@ enum AppTab: String, CaseIterable, Identifiable {
 struct MainTabView: View {
     @EnvironmentObject private var theme: AppTheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var selected: AppTab = .home
     @State private var visited: Set<AppTab> = [.home]
 
@@ -74,15 +75,15 @@ struct MainTabView: View {
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: tab.icon)
-                            .font(.system(size: 18, weight: .semibold))
+                            .font(.system(size: sizeClass == .regular ? 20 : 18, weight: .semibold))
                             .frame(height: 22)
                         Text(tab.title)
-                            .font(theme.font(size: 10, weight: .semibold))
+                            .font(theme.font(size: sizeClass == .regular ? 11 : 10, weight: .semibold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.72)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
+                    .padding(.vertical, sizeClass == .regular ? 10 : 9)
                     .foregroundStyle(selected == tab ? theme.palette.accent : theme.palette.textMuted)
                     .background {
                         if selected == tab {
@@ -100,6 +101,7 @@ struct MainTabView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .glassSurface(26)
+        .frame(maxWidth: sizeClass == .regular ? 620 : .infinity)
         .padding(.horizontal, 10)
         .padding(.bottom, 4)
     }

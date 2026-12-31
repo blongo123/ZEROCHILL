@@ -14,8 +14,7 @@ struct MoreTab: View {
     @EnvironmentObject private var theme: AppTheme
 
     private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
+        GridItem(.adaptive(minimum: 154), spacing: 12)
     ]
 
     var body: some View {
@@ -67,6 +66,7 @@ struct MoreTab: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
+                .readableWidth(920)
             }
             .scrollIndicators(.hidden)
             .background(theme.palette.background.ignoresSafeArea())
@@ -172,6 +172,7 @@ struct NoticeSheet: View {
             .padding(.horizontal, 18)
             .padding(.top, 12)
             .padding(.bottom, 30)
+            .readableWidth(700)
         }
         .scrollIndicators(.hidden)
         .background(theme.palette.background.ignoresSafeArea())
@@ -256,6 +257,7 @@ struct AboutView: View {
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 30)
+            .readableWidth(700)
         }
         .scrollIndicators(.hidden)
         .background(theme.palette.background.ignoresSafeArea())

@@ -6,6 +6,7 @@ struct ShowDetailView: View {
     let item: MediaItem
 
     @EnvironmentObject private var theme: AppTheme
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var detail: SourceDetail?
     @State private var isLoading = false
     @State private var didLoad = false
@@ -83,6 +84,7 @@ struct ShowDetailView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 30)
+            .readableWidth(840)
         }
         .scrollIndicators(.hidden)
         .background(theme.palette.background.ignoresSafeArea())
@@ -99,11 +101,15 @@ struct ShowDetailView: View {
         }
     }
 
+    private var heroHeight: CGFloat {
+        sizeClass == .regular ? 320 : 210
+    }
+
     private var hero: some View {
         ZStack(alignment: .bottomLeading) {
             RemoteImage(url: URL(string: displayItem.thumbnailURL ?? ""))
                 .frame(maxWidth: .infinity)
-                .frame(height: 210)
+                .frame(height: heroHeight)
                 .clipped()
             LinearGradient(
                 colors: [Color.clear, Color.black.opacity(0.86)],
@@ -128,7 +134,7 @@ struct ShowDetailView: View {
             }
             .padding(14)
         }
-        .frame(height: 210)
+        .frame(height: heroHeight)
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)

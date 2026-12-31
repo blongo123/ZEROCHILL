@@ -33,6 +33,13 @@ extension View {
     func glassSurface(_ cornerRadius: CGFloat = 22, interactive: Bool = false) -> some View {
         modifier(GlassSurface(cornerRadius: cornerRadius, interactive: interactive))
     }
+
+    /// Centers page content and limits its width on iPad and in landscape.
+    /// On iPhone widths the limit has no effect.
+    func readableWidth(_ maxWidth: CGFloat = 760) -> some View {
+        frame(maxWidth: maxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity)
+    }
 }
 
 // MARK: - Small reusable pieces

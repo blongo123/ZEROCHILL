@@ -73,6 +73,7 @@ struct LibraryTab: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
                 .padding(.bottom, 20)
+                .readableWidth(860)
             }
             .scrollIndicators(.hidden)
             .background(theme.palette.background.ignoresSafeArea())

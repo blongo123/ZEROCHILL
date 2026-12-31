@@ -48,6 +48,7 @@ struct AccountView: View {
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 30)
+            .readableWidth(660)
         }
         .scrollIndicators(.hidden)
         .background(theme.palette.background.ignoresSafeArea())

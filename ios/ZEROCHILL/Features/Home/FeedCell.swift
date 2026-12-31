@@ -178,6 +178,7 @@ struct FeedCell: View {
                     )
                 )
             }
+            .frame(maxWidth: 680)
         }
         .clipped()
         .contentShape(Rectangle())
