@@ -504,8 +504,8 @@ struct PostFilterSheet: View {
         return list
     }
 
-    private func tagKey(_ value: String?) -> String? {
-        guard let value = value, !value.isEmpty else { return nil }
+    private func tagKey(_ value: String?) -> String {
+        guard let value = value, !value.isEmpty else { return "" }
         return PostText.tagKey(value)
     }
 
