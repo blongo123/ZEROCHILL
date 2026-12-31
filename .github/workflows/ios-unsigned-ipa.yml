@@ -41,17 +41,22 @@ jobs:
           name: ZEROCHILL-ipa-${{ github.run_number }}
           path: ios/build/ZEROCHILL.ipa
 
-      - name: Update rolling ios-latest release
+      - name: Publish releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           BUILD_NUMBER="$(cat ios/build/build-number.txt 2>/dev/null || date -u +%Y%m%d%H%M)"
           STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
-          NOTES="Unsigned iOS build, 18+ only. Install with AltStore, SideStore or Sideloadly."$'\n\n'"Last build: $STAMP from commit ${{ github.sha }} (build $BUILD_NUMBER)."$'\n'"Download ZEROCHILL.ipa from the Assets section below."
+          NOTES="Unsigned iOS build, 18+ only. Install with AltStore, SideStore or Sideloadly."$'\n\n'"Build: $BUILD_NUMBER, made $STAMP from commit ${{ github.sha }}."$'\n'"The IPA file is attached below."
+          # One new release per build, so every new IPA is easy to find.
+          TAG="ios-build-$BUILD_NUMBER"
+          TITLE="ZEROCHILL iOS (unsigned IPA) - $STAMP"
+          gh release create "$TAG" ios/build/ZEROCHILL.ipa#ZEROCHILL.ipa --title "$TITLE" --notes "$NOTES" --latest
+          # Also refresh the rolling release with a stable download link.
           if ! gh release view ios-latest >/dev/null 2>&1; then
-            gh release create ios-latest --title "ZEROCHILL iOS (unsigned IPA)" --notes "$NOTES"
+            gh release create ios-latest --title "ZEROCHILL iOS (unsigned IPA) - latest" --notes "$NOTES"
           else
-            gh release edit ios-latest --title "ZEROCHILL iOS (unsigned IPA)" --notes "$NOTES"
+            gh release edit ios-latest --title "ZEROCHILL iOS (unsigned IPA) - latest" --notes "$NOTES" --latest=false
           fi
           gh release upload ios-latest ios/build/ZEROCHILL.ipa#ZEROCHILL.ipa --clobber
