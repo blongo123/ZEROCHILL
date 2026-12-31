@@ -39,6 +39,18 @@ final class OnlyHavenSource: SourceAdapter {
         SourceCapabilities(creatorSearch: true, mediaSearch: false, feeds: false, galleries: true, links: false)
     }
 
+    var imageHeaders: [String: String] {
+        var headers: [String: String] = [
+            "User-Agent": config.userAgent,
+            "Accept": "image/*,video/*,*/*;q=0.8"
+        ]
+        let ref = config.refererOverride.isEmpty ? config.baseUrl : config.refererOverride
+        if !ref.isEmpty { headers["Referer"] = ref }
+        return headers
+    }
+
+    var postsPerPage: Int { pageSize }
+
     // MARK: - Request helpers
 
     private var baseURL: URL {
@@ -146,6 +158,320 @@ final class OnlyHavenSource: SourceAdapter {
         return SourcePage(items: parsed.items, hasMore: hasMore, nextPage: parsed.items.isEmpty ? nil : safePage + 1)
     }
 
+    // MARK: - Creator posts (paged, with text, tags and dates)
+
+    func creatorPosts(creator: CreatorItem, request: PostRequest) async throws -> MediaPostPage {
+        try ensureEnabled()
+        guard let parts = creatorParts(from: creator.pageURL) else {
+            throw SourceError.parsing("creator link")
+        }
+        let wantedTag = PostText.tagKey(request.tag ?? "")
+        if !wantedTag.isEmpty {
+            return try await creatorPostsByTag(creator: creator, parts: parts, request: request)
+        }
+        let safePage = max(1, request.page)
+        let offset = (safePage - 1) * pageSize
+        var route = fillRoute(config.routes.creatorPostsApi, [
+            "service": parts.service.urlEncoded,
+            "id": parts.id.urlEncoded,
+            "offset": String(offset),
+            "limit": String(pageSize)
+        ])
+        let extras = queryPairs(for: request, includeQuery: true)
+        if !extras.isEmpty {
+            let joiner = route.contains("?") ? "&" : "?"
+            route += joiner + extras.map { $0.0 + "=" + $0.1.urlEncoded }.joined(separator: "&")
+        }
+        guard let target = endpoint(route) else { throw SourceError.parsing("creator posts route") }
+        let result = try await client.fetch(target, headers: requestHeaders, timeout: timeout, retries: config.retryCount)
+        return try parsePostPage(
+            result.data,
+            creator: creator,
+            offset: offset,
+            limit: pageSize
+        )
+    }
+
+    /// OnlyHaven's creator endpoint ignores caption hashtags in `tag=`, so a tag
+    /// filter scans listing pages (tag + search only) and pages the matches.
+    private func creatorPostsByTag(
+        creator: CreatorItem,
+        parts: (service: String, id: String),
+        request: PostRequest
+    ) async throws -> MediaPostPage {
+        let page = max(1, request.page)
+        var scanRequest = request
+        scanRequest.type = .all
+        scanRequest.minDuration = nil
+        scanRequest.maxDuration = nil
+        let maxServerPages = 8
+        var matched: [MediaPost] = []
+        var serverPage = 1
+        var exhausted = false
+        while matched.count < page * pageSize && serverPage <= maxServerPages && !exhausted {
+            let offset = (serverPage - 1) * pageSize
+            let route = fillRoute(config.routes.creatorPostsApi, [
+                "service": parts.service.urlEncoded,
+                "id": parts.id.urlEncoded,
+                "offset": String(offset),
+                "limit": String(pageSize)
+            ])
+            guard let target = endpoint(route) else { throw SourceError.parsing("creator posts route") }
+            let result = try await client.fetch(target, headers: requestHeaders, timeout: timeout, retries: config.retryCount)
+            let decoded = try parsePostRows(result.data)
+            if decoded.rows.count < pageSize { exhausted = true }
+            if let serverTotal = decoded.total, offset + decoded.rows.count >= serverTotal { exhausted = true }
+            if decoded.rows.isEmpty { break }
+            for row in decoded.rows {
+                guard let post = makePost(from: row, fallbackCreatorName: creator.name, fallbackCreatorPage: creator.pageURL) else { continue }
+                guard PostQuery.matches(post, request: scanRequest, serverTagsHandled: false) else { continue }
+                matched.append(post)
+            }
+            serverPage += 1
+        }
+        let start = (page - 1) * pageSize
+        let slice = start < matched.count ? Array(matched[start..<min(start + pageSize, matched.count)]) : []
+        let sorted = PostQuery.sort(slice, by: request.sort)
+        let hasMore: Bool
+        if exhausted {
+            hasMore = matched.count > page * pageSize
+        } else if matched.count >= page * pageSize {
+            hasMore = true
+        } else {
+            hasMore = false
+        }
+        let total: Int? = exhausted ? matched.count : nil
+        return MediaPostPage(posts: sorted, hasMore: hasMore && !sorted.isEmpty, total: total)
+    }
+
+    func searchPosts(query: String, page: Int, request: PostRequest) async throws -> MediaPostPage {
+        try ensureEnabled()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tag = (request.tag ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 || !tag.isEmpty else { return MediaPostPage.empty() }
+        let safePage = max(1, page)
+        let offset = (safePage - 1) * pageSize
+        var pairs: [(String, String)] = [("o", String(offset)), ("n", String(pageSize))]
+        if !trimmed.isEmpty { pairs.append(("q", trimmed)) }
+        if !tag.isEmpty { pairs.append(("tag", PostText.tagKey(tag))) }
+        pairs.append(contentsOf: queryPairs(for: request, includeQuery: false))
+        let queryString = pairs.map { $0.0 + "=" + $0.1.urlEncoded }.joined(separator: "&")
+        guard let target = endpoint("api/v1/posts?" + queryString) else {
+            throw SourceError.parsing("posts search route")
+        }
+        let result = try await client.fetch(target, headers: requestHeaders, timeout: timeout, retries: config.retryCount)
+        return try parsePostPage(result.data, creator: nil, offset: offset, limit: pageSize)
+    }
+
+    private func queryPairs(for request: PostRequest, includeQuery: Bool) -> [(String, String)] {
+        var pairs: [(String, String)] = []
+        switch request.sort {
+        case .oldest:
+            pairs.append(("sort", "oldest"))
+        case .popular:
+            pairs.append(("sort", "popular"))
+        case .attachments:
+            pairs.append(("sort", "attachments"))
+        default:
+            break
+        }
+        switch request.type {
+        case .videos:
+            pairs.append(("type", "videos"))
+        case .audio:
+            pairs.append(("type", "audio"))
+        case .text:
+            pairs.append(("type", "text"))
+        default:
+            break
+        }
+        if let min = request.minDuration, min > 0 {
+            pairs.append(("min_duration", String(Int(min.rounded()))))
+        }
+        if let max = request.maxDuration, max > 0, max < 7200 {
+            pairs.append(("max_duration", String(Int(max.rounded()))))
+        }
+        if includeQuery {
+            let query = request.normalizedQuery
+            if !query.isEmpty { pairs.append(("q", query)) }
+        }
+        return pairs
+    }
+
+    private func parsePostRows(_ data: Data) throws -> (rows: [[String: Any]], total: Int?) {
+        guard let root = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
+            throw SourceError.parsing("OnlyHaven posts JSON")
+        }
+        if let array = root as? [Any] {
+            return (array.compactMap { $0 as? [String: Any] }, nil)
+        }
+        guard let object = root as? [String: Any] else { return ([], nil) }
+        if let success = object["success"] as? Bool, success == false {
+            return ([], 0)
+        }
+        let total = PostText.intValue(object["total"])
+        for key in ["posts", "items", "results", "data"] {
+            if let array = object[key] as? [Any] {
+                return (array.compactMap { $0 as? [String: Any] }, total)
+            }
+        }
+        return ([], total)
+    }
+
+    private func parsePostPage(
+        _ data: Data,
+        creator: CreatorItem?,
+        offset: Int,
+        limit: Int
+    ) throws -> MediaPostPage {
+        let decoded = try parsePostRows(data)
+        var posts: [MediaPost] = []
+        var seen = Set<String>()
+        for row in decoded.rows {
+            guard let post = makePost(from: row, fallbackCreatorName: creator?.name, fallbackCreatorPage: creator?.pageURL) else { continue }
+            if seen.insert(post.id).inserted { posts.append(post) }
+        }
+        let hasMore: Bool
+        if let total = decoded.total {
+            hasMore = offset + decoded.rows.count < total && !posts.isEmpty
+        } else {
+            hasMore = decoded.rows.count >= limit && !posts.isEmpty
+        }
+        return MediaPostPage(posts: posts, hasMore: hasMore, total: decoded.total)
+    }
+
+    private func makePost(
+        from post: [String: Any],
+        fallbackCreatorName: String?,
+        fallbackCreatorPage: String?
+    ) -> MediaPost? {
+        let rawID = firstString(post, ["id"])
+        guard !rawID.isEmpty else { return nil }
+        let service = firstString(post, ["service"])
+        let ownerID = firstString(post, ["creatorId", "creator_id", "user", "userId", "user_id"])
+        var creatorName = firstString(post, ["creatorName", "creator_name", "username"])
+        if creatorName.isEmpty { creatorName = fallbackCreatorName ?? "" }
+        if creatorName.isEmpty { creatorName = "OnlyHaven creator" }
+        let creatorLink: String?
+        if let fallback = fallbackCreatorPage, !fallback.isEmpty {
+            creatorLink = fallback
+        } else if !service.isEmpty, !ownerID.isEmpty {
+            let root = baseURL.absoluteString.hasSuffix("/") ? baseURL.absoluteString : baseURL.absoluteString + "/"
+            creatorLink = root + "creators/" + service + "/" + ownerID
+        } else {
+            creatorLink = nil
+        }
+        let title = firstString(post, ["title"])
+        let caption = firstString(post, ["captionText", "caption", "content", "description"])
+        var tagList = PostText.parseTags(post["tags"])
+        tagList = PostText.normalizedTags(tagList + PostText.hashtags(in: title + " " + caption))
+        let published = PostText.parseDate(post["published"])
+        let added = PostText.parseDate(post["added"])
+        let popularity = PostText.intValue(post["bookmarked"])
+        let displayTitle: String
+        if !title.isEmpty {
+            displayTitle = title
+        } else if !caption.isEmpty {
+            displayTitle = firstLine(caption)
+        } else {
+            displayTitle = creatorName
+        }
+        let postRecordID = "onlyhaven|post|" + (service.isEmpty ? "post" : service) + "|" + rawID
+        let postPage: String?
+        if let creatorLink = creatorLink, !service.isEmpty {
+            postPage = creatorLink + "/post/" + rawID
+        } else {
+            postPage = creatorLink
+        }
+        var files: [[String: Any]] = []
+        if let single = post["file"] as? [String: Any] { files.append(single) }
+        for key in ["attachments", "files", "media"] {
+            if let list = post[key] as? [Any] {
+                for element in list {
+                    if let dict = element as? [String: Any] { files.append(dict) }
+                }
+            }
+        }
+        var media: [MediaItem] = []
+        var seenMedia = Set<String>()
+        var maxDuration: Double?
+        for (index, file) in files.enumerated() {
+            guard let directURL = mediaURL(from: file) else { continue }
+            let lower = directURL.lowercased()
+            let fileKind = firstString(file, ["kind"]).lowercased()
+            let mime = firstString(file, ["mimeType", "mime_type", "mime"]).lowercased()
+            let video = isDirectVideoURL(directURL)
+            let audio = fileKind == "audio" || mime.hasPrefix("audio/") || isDirectAudioURL(directURL)
+            let kind: MediaKind
+            if audio || video {
+                kind = .video
+            } else if lower.contains(".gif") {
+                kind = .animated
+            } else {
+                kind = .image
+            }
+            guard video || audio || isDirectImageURL(directURL) else { continue }
+            let mediaItemID = "onlyhaven|post|" + rawID + "|" + String(index) + "|" + directURL
+            guard seenMedia.insert(mediaItemID).inserted else { continue }
+            let thumbnail = thumbnailURL(from: file)
+            var duration: Double?
+            if let number = PostText.doubleValue(file["durationMs"]), number > 0 {
+                duration = number / 1000.0
+            } else if let number = PostText.doubleValue(file["duration_ms"]), number > 0 {
+                duration = number / 1000.0
+            }
+            var aspect: Double?
+            if let width = PostText.doubleValue(file["width"]), let height = PostText.doubleValue(file["height"]), width > 0, height > 0 {
+                aspect = width / height
+            }
+            if let value = duration, video, value > (maxDuration ?? 0) { maxDuration = value }
+            media.append(MediaItem(
+                id: mediaItemID,
+                title: displayTitle,
+                thumbnailURL: thumbnail,
+                pageURL: postPage ?? creatorLink,
+                mediaURL: directURL,
+                kind: kind,
+                sourceID: id,
+                sourceName: displayName,
+                creator: creatorName,
+                creatorID: creatorLink,
+                durationSeconds: duration,
+                aspectRatio: aspect,
+                postID: postRecordID,
+                postText: caption,
+                publishedAt: published,
+                addedAt: added,
+                tags: tagList,
+                isAudio: audio ? true : nil,
+                popularity: popularity
+            ))
+        }
+        return MediaPost(
+            id: postRecordID,
+            sourceID: id,
+            sourceName: displayName,
+            creator: creatorName,
+            creatorID: creatorLink,
+            title: displayTitle,
+            text: caption,
+            pageURL: postPage ?? creatorLink,
+            publishedAt: published,
+            addedAt: added,
+            tags: tagList,
+            media: media,
+            durationSeconds: maxDuration,
+            popularity: popularity
+        )
+    }
+
+    private func firstLine(_ raw: String) -> String {
+        let line = raw.split(whereSeparator: { $0.isNewline }).first.map(String.init) ?? raw
+        let value = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.isEmpty { return "Untitled" }
+        return value.count > 100 ? String(value.prefix(100)) + "…" : value
+    }
+
     func resolveMedia(for item: MediaItem) async throws -> [ResolvedMedia] {
         guard let direct = item.mediaURL, !direct.isEmpty else {
             throw SourceError.parsing("OnlyHaven items need a direct media URL")
@@ -207,7 +533,10 @@ final class OnlyHavenSource: SourceAdapter {
                 pageURL: pageURL,
                 sourceID: id,
                 sourceName: displayName,
-                category: gender.isEmpty ? nil : gender
+                category: gender.isEmpty ? nil : gender,
+                postCount: PostText.intValue(row["postCount"] ?? row["post_count"]),
+                videoCount: PostText.intValue(row["videoCount"] ?? row["video_count"]),
+                imageCount: PostText.intValue(row["imageCount"] ?? row["image_count"])
             ))
         }
         return result
@@ -272,6 +601,7 @@ final class OnlyHavenSource: SourceAdapter {
                     duration = number.doubleValue / 1000.0
                 }
                 items.append(MediaItem(
+                    id: "onlyhaven|media|" + rawID(post) + "|" + mediaURL,
                     title: title,
                     thumbnailURL: thumbnail,
                     pageURL: creator.pageURL,
@@ -281,7 +611,8 @@ final class OnlyHavenSource: SourceAdapter {
                     sourceName: displayName,
                     creator: creator.name,
                     creatorID: creator.pageURL,
-                    durationSeconds: duration
+                    durationSeconds: duration,
+                    isAudio: audio ? true : nil
                 ))
                 if items.count >= 400 { break }
             }
@@ -392,6 +723,11 @@ final class OnlyHavenSource: SourceAdapter {
             return base + trimmed
         }
         return normalizeURL(value, base: baseURL)
+    }
+
+    private func rawID(_ post: [String: Any]) -> String {
+        let value = firstString(post, ["id", "postId", "post_id"])
+        return value.isEmpty ? UUID().uuidString : value
     }
 
     private func firstString(_ object: [String: Any], _ keys: [String]) -> String {

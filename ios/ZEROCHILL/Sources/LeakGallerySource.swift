@@ -1,8 +1,55 @@
 import Foundation
 
+private struct LeakGalleryTagInfo: Hashable {
+    let id: Int
+    let slug: String
+}
+
+/// Holds the short-lived LeakGallery app token, tag list and media counts.
+private actor LeakGalleryTokenStore {
+    private var token: String?
+    private var fetchedAt: Date?
+    private var tags: [LeakGalleryTagInfo] = []
+    private var mediaCounts: [String: Int] = [:]
+
+    func currentToken(maxAge: TimeInterval) -> String? {
+        guard let token = token, let fetchedAt = fetchedAt else { return nil }
+        if Date().timeIntervalSince(fetchedAt) > maxAge { return nil }
+        return token
+    }
+
+    func set(token: String, tags: [LeakGalleryTagInfo], username: String, mediaCount: Int?) {
+        self.token = token
+        self.fetchedAt = Date()
+        if !tags.isEmpty { self.tags = tags }
+        if let mediaCount = mediaCount {
+            mediaCounts[username.lowercased()] = mediaCount
+        }
+    }
+
+    func setMediaCount(_ count: Int, for username: String) {
+        mediaCounts[username.lowercased()] = count
+    }
+
+    func allTags() -> [LeakGalleryTagInfo] {
+        tags
+    }
+
+    func mediaCount(for username: String) -> Int? {
+        mediaCounts[username.lowercased()]
+    }
+
+    func invalidate() {
+        token = nil
+        fetchedAt = nil
+    }
+}
+
 /// LeakGallery (leakgallery.com) adapter. The site renders its data into a
 /// `ng-state` JSON block on every page, so listings, creator profiles and post
-/// pages are read from that block. Creator search uses the public search endpoint.
+/// pages are read from that block. Creator galleries use the site's profile API
+/// (`X-App-Token` from the page state) so numbered pagination works past the
+/// first 40 items.
 final class LeakGallerySource: SourceAdapter {
     let id = "leakgallery"
     let displayName = "LeakGallery"
@@ -12,6 +59,8 @@ final class LeakGallerySource: SourceAdapter {
     private let global: SourceConfig.GlobalSettings
     private let client: HTTPClient
     private let maxItems = 120
+    private let pageSize = 40
+    private let tokenStore = LeakGalleryTokenStore()
 
     init(
         config: SourceConfig.LeakGallery,
@@ -30,6 +79,19 @@ final class LeakGallerySource: SourceAdapter {
     var capabilities: SourceCapabilities {
         SourceCapabilities(creatorSearch: true, mediaSearch: false, feeds: true, galleries: true, links: false)
     }
+
+    var imageHeaders: [String: String] {
+        var headers: [String: String] = [
+            "User-Agent": config.userAgent,
+            "Accept": "image/*,video/*,*/*;q=0.8"
+        ]
+        let ref = config.refererOverride.isEmpty ? config.baseUrl : config.refererOverride
+        if !ref.isEmpty { headers["Referer"] = ref }
+        return headers
+    }
+
+    var postsPerPage: Int { pageSize }
+    var handlesTagFilterServerSide: Bool { true }
 
     // MARK: - Request helpers
 
@@ -100,6 +162,26 @@ final class LeakGallerySource: SourceAdapter {
             return value
         }
         return nil
+    }
+
+    private func profileExtract(from state: [String: Any]) -> (profile: [String: Any], medias: [[String: Any]], mediaCount: Int?)? {
+        for (key, value) in state where key.hasPrefix("httpGet:profile/") {
+            guard let object = value as? [String: Any], let medias = object["medias"] as? [[String: Any]] else { continue }
+            let profile = object["profile"] as? [String: Any] ?? [:]
+            let count = PostText.intValue(object["mediaCount"]) ?? PostText.intValue(object["total"])
+            return (profile, medias, count)
+        }
+        return nil
+    }
+
+    private func parseTagInfos(_ value: Any?) -> [LeakGalleryTagInfo] {
+        guard let rows = value as? [[String: Any]] else { return [] }
+        return rows.compactMap { row in
+            let tagID = PostText.intValue(row["id"]) ?? 0
+            let slug = string(row, "slug")
+            guard tagID > 0, !slug.isEmpty else { return nil }
+            return LeakGalleryTagInfo(id: tagID, slug: slug)
+        }
     }
 
     private func mediaItems(from rows: [[String: Any]], fallbackCreator: String?, creatorPage: String?) -> [MediaItem] {
@@ -249,7 +331,8 @@ final class LeakGallerySource: SourceAdapter {
             avatarURL: normalizeURL(string(profile, "profile_pic"), base: baseURL),
             pageURL: base + name,
             sourceID: id,
-            sourceName: displayName
+            sourceName: displayName,
+            mediaCount: PostText.intValue(profile["mediaCount"])
         )
     }
 
@@ -277,32 +360,228 @@ final class LeakGallerySource: SourceAdapter {
         return items
     }
 
-    // MARK: - Creator galleries
+    // MARK: - Creator posts (paged through the profile API)
 
-    func creatorMedia(creator: CreatorItem, page: Int) async throws -> SourcePage<MediaItem> {
+    func creatorPosts(creator: CreatorItem, request: PostRequest) async throws -> MediaPostPage {
         try ensureEnabled()
-        guard max(1, page) == 1 else { return SourcePage.empty() }
         let username = username(from: creator.pageURL) ?? creator.name
         guard username.range(of: "^[A-Za-z0-9_.-]{1,80}$", options: .regularExpression) != nil else {
             throw SourceError.parsing("LeakGallery creator link")
         }
-        guard let target = pageURL(username) else { throw SourceError.parsing("LeakGallery creator route") }
-        let result = try await client.fetchText(target, headers: pageHeaders, timeout: timeout, retries: config.retryCount)
-        guard let state = state(from: result.text) else {
-            throw SourceError.parsing("LeakGallery creator page")
-        }
-        var profileObject: [String: Any]?
-        for (key, value) in state where key.hasPrefix("httpGet:profile/") {
-            if let object = value as? [String: Any], object["medias"] != nil {
-                profileObject = object
-                break
+        let page = max(1, request.page)
+        var rows: [[String: Any]]?
+
+        if let token = try? await currentToken(username: username) {
+            rows = try? await apiMedias(username: username, page: page, request: request, token: token)
+            if rows == nil, let fresh = try? await refreshToken(username: username) {
+                rows = try? await apiMedias(username: username, page: page, request: request, token: fresh)
             }
         }
-        guard let profile = profileObject, let medias = profile["medias"] as? [[String: Any]] else {
-            throw SourceError.empty("This creator has no loaded media on LeakGallery.")
+        if rows == nil {
+            let defaultRequest = page == 1
+                && request.tag == nil
+                && request.type == .all
+                && (request.sort == .mostRecent || request.sort == .bestMatch)
+            if defaultRequest {
+                let fallback = try await firstPageFallback(username: username)
+                rows = fallback.medias
+                if let count = fallback.mediaCount {
+                    await tokenStore.setMediaCount(count, for: username)
+                }
+            } else {
+                throw SourceError.blocked("LeakGallery did not return this page.")
+            }
         }
-        let items = mediaItems(from: medias, fallbackCreator: username, creatorPage: creator.pageURL)
-        return SourcePage(items: items, hasMore: false, nextPage: nil)
+        let mediaRows = rows ?? []
+        var posts: [MediaPost] = []
+        var seen = Set<String>()
+        for row in mediaRows {
+            guard let post = makePost(from: row, username: username, creator: creator) else { continue }
+            if seen.insert(post.id).inserted { posts.append(post) }
+        }
+        // The profile count covers all media, so it is only a valid total when
+        // no type or tag filter is active.
+        let unfiltered = (request.tag ?? "").isEmpty && request.type == .all
+        let total: Int?
+        if unfiltered {
+            total = await tokenStore.mediaCount(for: username)
+        } else {
+            total = nil
+        }
+        let hasMore: Bool
+        if let total = total {
+            hasMore = page * pageSize < total && !posts.isEmpty
+        } else {
+            hasMore = mediaRows.count >= pageSize && !posts.isEmpty
+        }
+        return MediaPostPage(posts: posts, hasMore: hasMore, total: total)
+    }
+
+    func creatorTagOptions(creator: CreatorItem) async throws -> [String] {
+        try ensureEnabled()
+        let user = username(from: creator.pageURL) ?? creator.name
+        _ = try? await currentToken(username: user)
+        let list = await tokenStore.allTags()
+        return Array(list.map { $0.slug }.prefix(24))
+    }
+
+    private func currentToken(username: String) async throws -> String {
+        if let cached = await tokenStore.currentToken(maxAge: 600) { return cached }
+        return try await refreshToken(username: username)
+    }
+
+    @discardableResult
+    private func refreshToken(username: String) async throws -> String {
+        await tokenStore.invalidate()
+        guard let target = pageURL(username) else { throw SourceError.parsing("LeakGallery profile route") }
+        let result = try await client.fetchText(target, headers: pageHeaders, timeout: timeout, retries: config.retryCount)
+        guard let state = state(from: result.text),
+              let token = state["APP_TOKEN"] as? String, !token.isEmpty else {
+            throw SourceError.parsing("LeakGallery session token")
+        }
+        let tags = parseTagInfos(state["httpGet:tag"])
+        let count = profileExtract(from: state)?.mediaCount
+        await tokenStore.set(token: token, tags: tags, username: username, mediaCount: count)
+        return token
+    }
+
+    private func apiMedias(username: String, page: Int, request: PostRequest, token: String) async throws -> [[String: Any]] {
+        let apiBase = config.apiBaseUrl.hasSuffix("/") ? config.apiBaseUrl : config.apiBaseUrl + "/"
+        guard var components = URLComponents(string: apiBase + "profile/" + username + "/" + String(max(1, page))) else {
+            throw SourceError.parsing("LeakGallery profile route")
+        }
+        var typeValue = "All"
+        switch request.type {
+        case .photos: typeValue = "Photos"
+        case .videos: typeValue = "Videos"
+        default: typeValue = "All"
+        }
+        var sortValue = "MostRecent"
+        switch request.sort {
+        case .popular: sortValue = "MostLiked"
+        case .duration: sortValue = "Longest"
+        default: sortValue = "MostRecent"
+        }
+        var tagValue = "0"
+        if let rawTag = request.tag, !PostText.tagKey(rawTag).isEmpty {
+            let key = PostText.tagKey(rawTag)
+            let tagList = await tokenStore.allTags()
+            if let match = tagList.first(where: { $0.slug.lowercased() == key }) {
+                tagValue = String(match.id)
+            } else if let numeric = Int(key) {
+                tagValue = String(numeric)
+            }
+        }
+        components.queryItems = [
+            URLQueryItem(name: "type", value: typeValue),
+            URLQueryItem(name: "sort", value: sortValue),
+            URLQueryItem(name: "tag", value: tagValue)
+        ]
+        guard let target = components.url else { throw SourceError.parsing("LeakGallery profile route") }
+        var headers = pageHeaders
+        headers["Accept"] = "application/json"
+        headers["X-App-Token"] = token
+        if headers["Referer"] == nil { headers["Referer"] = config.baseUrl }
+        let result = try await client.fetch(target, headers: headers, timeout: timeout, retries: 0)
+        guard let object = result.jsonObject as? [String: Any],
+              let medias = object["medias"] as? [[String: Any]] else {
+            throw SourceError.parsing("LeakGallery profile page")
+        }
+        return medias
+    }
+
+    private func firstPageFallback(username: String) async throws -> (medias: [[String: Any]], mediaCount: Int?) {
+        guard let target = pageURL(username) else { throw SourceError.parsing("LeakGallery profile route") }
+        let result = try await client.fetchText(target, headers: pageHeaders, timeout: timeout, retries: config.retryCount)
+        guard let state = state(from: result.text), let extracted = profileExtract(from: state) else {
+            throw SourceError.parsing("LeakGallery creator page")
+        }
+        return (extracted.medias, extracted.mediaCount)
+    }
+
+    private func makePost(from row: [String: Any], username: String, creator: CreatorItem) -> MediaPost? {
+        guard let mediaID = intString(row["id"]) else { return nil }
+        let filePath = cleanPath(string(row, "file_path"))
+        guard !filePath.isEmpty else { return nil }
+        let isVideo = bool(row["is_video"])
+        let lower = filePath.lowercased()
+        let kind: MediaKind = isVideo ? .video : (lower.contains(".gif") ? .animated : .image)
+        let thumbPath = cleanPath(string(row, "thumbnail_path"))
+        let caption = string(row, "caption_title")
+        let title = caption.isEmpty ? "\(username) #\(mediaID)" : caption
+        let added = PostText.parseDate(row["added"])
+        let duration = isVideo ? PostText.doubleValue(row["duration"]) : nil
+        let base = config.baseUrl.hasSuffix("/") ? config.baseUrl : config.baseUrl + "/"
+        let slug = slugify(caption)
+        let postSegments = slug.isEmpty ? "media-" + mediaID : slug + "-" + mediaID
+        let postPage = base + username + "/" + postSegments
+        let profilePage = creator.pageURL
+        let tags = PostText.normalizedTags(PostText.hashtags(in: title))
+        let postRecordID = "leakgallery|post|" + mediaID
+        let mediaURLString = cdnURL(filePath)
+        let mediaItem = MediaItem(
+            id: "leakgallery|" + mediaID,
+            title: title,
+            thumbnailURL: thumbPath.isEmpty ? nil : cdnURL(thumbPath),
+            pageURL: postPage,
+            mediaURL: mediaURLString,
+            kind: kind,
+            sourceID: id,
+            sourceName: displayName,
+            creator: creator.name,
+            creatorID: profilePage,
+            durationSeconds: duration,
+            postID: postRecordID,
+            postText: caption,
+            publishedAt: added,
+            addedAt: added,
+            tags: tags
+        )
+        return MediaPost(
+            id: postRecordID,
+            sourceID: id,
+            sourceName: displayName,
+            creator: creator.name,
+            creatorID: profilePage,
+            title: title,
+            text: caption,
+            pageURL: postPage,
+            publishedAt: added,
+            addedAt: added,
+            tags: tags,
+            media: [mediaItem],
+            durationSeconds: duration,
+            popularity: nil
+        )
+    }
+
+    private func slugify(_ raw: String) -> String {
+        var out = ""
+        var lastDash = false
+        for scalar in raw.lowercased().unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) {
+                out.unicodeScalars.append(scalar)
+                lastDash = false
+            } else if !lastDash {
+                out.append("-")
+                lastDash = true
+            }
+        }
+        var trimmed = out.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        if trimmed.count > 60 { trimmed = String(trimmed.prefix(60)) }
+        return trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    }
+
+    // MARK: - Creator galleries (flat media for older callers)
+
+    func creatorMedia(creator: CreatorItem, page: Int) async throws -> SourcePage<MediaItem> {
+        let result = try await creatorPosts(creator: creator, request: PostRequest(page: page))
+        let items = result.posts.flatMap { $0.media }
+        return SourcePage(
+            items: items,
+            hasMore: result.hasMore,
+            nextPage: result.hasMore ? page + 1 : nil
+        )
     }
 
     private func username(from pageURL: String) -> String? {

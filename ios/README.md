@@ -91,16 +91,21 @@ archive in Xcode with your team and install over the cable. The profile lasts on
   strength, motion and haptics settings, text size, system font, 6-tab floating glass tab bar
   (Home, Shows, OnlyFap, Spotlight, Library, More), splash, 18+ age gate, onboarding.
 - **Sources** (`Sources/SourceAdapter.swift`, one file per source):
-  - OnlyHaven (cum.st): creator search, category creators, creator posts (JSON API, media built
-    from `storageKey` + variant names), direct media resolve, creator avatars.
+  - OnlyHaven (cum.st): creator search with post/video/image counts, category creators, paged
+    creator posts (`/api/v1/{service}/user/{id}/posts?o=&n=`, 50 per page) with text, tags,
+    dates and media built from `storageKey` + variant names, unique post and media IDs, direct
+    media resolve, creator avatars, post page links on cum.st.
   - Pawchive (pawchive.pw): public JSON API. Creator search from the cached creator catalog
-    (memory and disk), post search for Spotlight media, creator galleries with post details for
-    pending posts, a featured "Pawchive" creator shelf in OnlyFap, direct media resolve.
+    (memory and disk), post search for Spotlight media, paged creator posts (50 per page) with
+    text, tags, dates and files, post detail enrichment, a featured "Pawchive" creator shelf in
+    OnlyFap, direct media resolve.
   - LeakGallery (leakgallery.com): listings from the site state (`ng-state` JSON): New (home),
     Hot (most liked), Popular (trending); creator search via the public search endpoint; creator
-    galleries (first page of the creator profile); direct CDN videos, images and thumbnails.
-  - CoomerFans (coomerfans.com): creator search (`/?q=`), creator galleries (`/u/<service>/<id>/<name>`,
-    30 posts per page), all images and videos of each post, and pasted post/creator links.
+    posts paged through the profile API (`X-App-Token` from the page state, 40 per page) with
+    type, sort and tag filters plus site tags; direct CDN videos, images and thumbnails.
+  - CoomerFans (coomerfans.com): creator search (`/?q=`), paged creator posts
+    (`/u/<service>/<id>/<name>?page=N`, 30 per page) with post text, date, tags and every image
+    and video of each post, and pasted post/creator links.
   - Bunkr (link-based): `/a/` albums and `/f/` files from pasted links (Spotlight and Source Debug).
   - Removed: Fapello (its config entry stays in the bundled JSON disabled so older remote
     configs still decode). Not ported: Kaotic, WikiFeetX, BaddieHub.
@@ -114,8 +119,21 @@ archive in Xcode with your team and install over the cable. The profile lasts on
 - **Home (ShitTok)**: 5 paged feeds (Chaos, Straight, Gay, Trans, Groups). Chaos mixes listing
   feeds; the other four use OnlyHaven category creators and their recent posts. Preloads the next
   item, remembers the position per feed, records history progress, mute and favorite buttons.
-- **OnlyFap**: category creator shelves, creator search, favorite creators, paginated gallery grid
-  (2 or 3 columns), full-screen gallery viewer with double-tap zoom for images and video pages.
+- **OnlyFap**: category creator shelves, creator search, favorite creators.
+- **Creator pages (pawchive.pw / cum.st style)**: profile header with avatar, sources and stats
+  (posts, videos, images, tags), Posts | Tags tabs, Search posts field, filter icon that opens
+  the Sort by + Filters sheet (Type: All / Photos / Videos / Audio / Text / Non-text; video
+  length range slider 0s–2h+ with Min/Max Any; Exact match; tag choice), Reset / Show, grid or
+  list layout, "Showing X–Y of Z" line and a numbered pager (`‹ 1 2 3 … N › »`). Each page loads
+  one page per source (Pawchive 50, OnlyHaven 50, LeakGallery 40, CoomerFans 30 posts; all
+  sources merged round-robin for a merged creator) instead of loading everything at once.
+- **Post page and tags**: tapping a post opens its post page with Previous / Next, media pager
+  (images load inline; videos and audio show a poster with a play button and never autoplay),
+  transport bar, date + aspect ratio + attachment count, Bookmark, creator line, linkable
+  caption, tag chips and "Open on {source}". Tapping a link opens an in-app browser (X, back,
+  forward, reload) without leaving ZEROCHILL; tapping a hashtag or tag chip opens that tag's
+  paged posts. Thumbnails send per-source Referer / User-Agent headers with a retry without
+  Referer, and posts with no source thumbnail show a text card instead of a broken tile.
 - **Shows**: Continue Watching rail from history, featured hero, rails per source and listing
   kind, creator category shelves, detail page with Play/Resume, Save, description and related items.
 - **Spotlight**: one search across all enabled sources in parallel (creators and media),
@@ -150,10 +168,18 @@ archive in Xcode with your team and install over the cable. The profile lasts on
   regions; nothing in the app can bypass that. A CoomerFans request has no media feed; it
   searches creators, and each creator gallery page reads the post pages to list every image and
   video.
-- LeakGallery pages do not expose working page numbers, so galleries show the first profile
-  page (about 40 items) and "load more" stops there. Pawchive creator search needs the large
-  creator catalog (about 3 MB compressed), downloaded once and then cached for 5 minutes in
-  memory and on disk.
+- Pawchive creator search needs the large creator catalog (about 3 MB compressed), downloaded
+  once and then cached for 5 minutes in memory and on disk. Pawchive's API gives no thumbnail
+  for video or audio files, so those cards show a title card in the grid (the post page still
+  plays them).
+- Pawchive and OnlyHaven ignore tag parameters on creator posts, so a tag filter collects
+  matching posts across up to 8 listing pages (tag + search only); type and video-length
+  filters are then applied to each page. LeakGallery tags, type and sort are filtered by its
+  API, and tag counts only include posts loaded so far.
+- The in-app browser is a WKWebView; sites that block embedded browsers or need a login may
+  still refuse to load. LeakGallery post pages (`/{user}/{slug}-{id}`) refused the authoring
+  machine with HTTP 403, so LeakGallery posts open with the data from the profile API and the
+  browser button may show a block page.
 - Gallery GIF items show a still frame (SwiftUI `Image` does not animate GIFs).
 - Picture-in-picture and background downloads need a real device to confirm.
 - CoomerFans media is served from `img*.coomerfans.com`; the app sends the post page as the
@@ -174,7 +200,7 @@ ios/
     Sources/                      config, HTTP, HTML, adapters (OnlyHaven, Bunkr, Pawchive, LeakGallery, CoomerFans), registry
     Player/                       AVPlayer view model, surface, screen
     Features/                     Onboarding, Home, Shows, OnlyFap, Spotlight, Library, Downloads,
-                                  More, Account
+                                  More, Account, Post (post page, browser, filters, pager, cards)
     Resources/                    AppConfig.plist, source_config_defaults.json, Assets.xcassets
   scripts/
     build-unsigned-ipa.sh         macOS: unsigned IPA builder

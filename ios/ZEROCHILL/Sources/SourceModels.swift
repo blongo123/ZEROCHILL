@@ -38,6 +38,15 @@ struct MediaItem: Identifiable, Hashable, Codable {
     var durationSeconds: Double?
     var aspectRatio: Double?
     var albumTitle: String?
+    /// Post metadata shared by every file that belongs to one post.
+    var postID: String?
+    var postText: String?
+    var publishedAt: Double?
+    var addedAt: Double?
+    var tags: [String]?
+    /// True for audio files. Audio plays through the same AVPlayer path as video.
+    var isAudio: Bool?
+    var popularity: Int?
 
     init(
         id: String? = nil,
@@ -52,7 +61,14 @@ struct MediaItem: Identifiable, Hashable, Codable {
         creatorID: String? = nil,
         durationSeconds: Double? = nil,
         aspectRatio: Double? = nil,
-        albumTitle: String? = nil
+        albumTitle: String? = nil,
+        postID: String? = nil,
+        postText: String? = nil,
+        publishedAt: Double? = nil,
+        addedAt: Double? = nil,
+        tags: [String]? = nil,
+        isAudio: Bool? = nil,
+        popularity: Int? = nil
     ) {
         let key = pageURL ?? mediaURL ?? title
         self.id = id ?? "\(sourceID)|\(key)"
@@ -68,9 +84,19 @@ struct MediaItem: Identifiable, Hashable, Codable {
         self.durationSeconds = durationSeconds
         self.aspectRatio = aspectRatio
         self.albumTitle = albumTitle
+        self.postID = postID
+        self.postText = postText
+        self.publishedAt = publishedAt
+        self.addedAt = addedAt
+        self.tags = tags
+        self.isAudio = isAudio
+        self.popularity = popularity
     }
 
     var isPlayable: Bool { kind == .video || mediaURL != nil }
+    var isAudioFile: Bool { isAudio == true }
+    var isVideoVisual: Bool { kind == .video && !isAudioFile }
+    var isPicture: Bool { kind == .image || kind == .animated }
 
     var shortTitle: String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -119,6 +145,9 @@ struct CreatorItem: Identifiable, Hashable, Codable {
     var category: String?
     /// Other source entries for the same person (merged search results).
     var linkedSources: [CreatorSource]?
+    var postCount: Int?
+    var videoCount: Int?
+    var imageCount: Int?
 
     init(
         id: String? = nil,
@@ -129,7 +158,10 @@ struct CreatorItem: Identifiable, Hashable, Codable {
         sourceName: String,
         mediaCount: Int? = nil,
         category: String? = nil,
-        linkedSources: [CreatorSource]? = nil
+        linkedSources: [CreatorSource]? = nil,
+        postCount: Int? = nil,
+        videoCount: Int? = nil,
+        imageCount: Int? = nil
     ) {
         self.id = id ?? "\(sourceID)|creator|\(pageURL)"
         self.name = name
@@ -140,6 +172,9 @@ struct CreatorItem: Identifiable, Hashable, Codable {
         self.mediaCount = mediaCount
         self.category = category
         self.linkedSources = linkedSources
+        self.postCount = postCount
+        self.videoCount = videoCount
+        self.imageCount = imageCount
     }
 
     /// Every source entry for this creator, including the main one.
@@ -206,6 +241,12 @@ struct CreatorItem: Identifiable, Hashable, Codable {
         if !counts.isEmpty {
             merged.mediaCount = counts.reduce(0, +)
         }
+        let postCounts = [self.postCount, other.postCount].compactMap { $0 }
+        if !postCounts.isEmpty { merged.postCount = postCounts.reduce(0, +) }
+        let videoCounts = [self.videoCount, other.videoCount].compactMap { $0 }
+        if !videoCounts.isEmpty { merged.videoCount = videoCounts.reduce(0, +) }
+        let imageCounts = [self.imageCount, other.imageCount].compactMap { $0 }
+        if !imageCounts.isEmpty { merged.imageCount = imageCounts.reduce(0, +) }
         return merged
     }
 
@@ -262,6 +303,202 @@ struct SourcePage<Item> {
 
     static func empty() -> SourcePage<Item> {
         SourcePage(items: [], hasMore: false, nextPage: nil)
+    }
+}
+
+/// Type filter for post lists, like cum.st (All, Photos, Videos, Audio, Text, Non-text).
+enum PostTypeFilter: String, CaseIterable, Identifiable, Codable {
+    case all
+    case photos
+    case videos
+    case audio
+    case text
+    case nonText
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "All"
+        case .photos: return "Photos"
+        case .videos: return "Videos"
+        case .audio: return "Audio"
+        case .text: return "Text"
+        case .nonText: return "Non-text"
+        }
+    }
+}
+
+/// Sort order for post lists, like cum.st.
+enum PostSortOrder: String, CaseIterable, Identifiable, Codable {
+    case bestMatch
+    case mostRecent
+    case oldest
+    case importDate
+    case popular
+    case attachments
+    case duration
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .bestMatch: return "Best match"
+        case .mostRecent: return "Most recent"
+        case .oldest: return "Oldest"
+        case .importDate: return "Import date"
+        case .popular: return "Most popular"
+        case .attachments: return "Most attachments"
+        case .duration: return "Video length"
+        }
+    }
+}
+
+/// One request for a page of posts (creator page or post search).
+struct PostRequest: Equatable {
+    var page: Int = 1
+    var query: String = ""
+    var type: PostTypeFilter = .all
+    var sort: PostSortOrder = .mostRecent
+    var minDuration: Double? = nil
+    var maxDuration: Double? = nil
+    var exactMatch: Bool = false
+    var tag: String? = nil
+
+    var normalizedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var hasDurationFilter: Bool {
+        if let min = minDuration, min > 0 { return true }
+        if let max = maxDuration, max > 0, max < 7200 { return true }
+        return false
+    }
+
+    var hasFilters: Bool {
+        type != .all || hasDurationFilter || !normalizedQuery.isEmpty || (tag ?? "").isEmpty == false
+    }
+
+    /// Same request with the page replaced. Resets to page 1 when omitted.
+    func page(_ number: Int) -> PostRequest {
+        var copy = self
+        copy.page = max(1, number)
+        return copy
+    }
+}
+
+/// A post from any source: text, tags, date and every attached image/video/audio.
+struct MediaPost: Identifiable, Hashable, Codable {
+    let id: String
+    var sourceID: String
+    var sourceName: String
+    var creator: String?
+    /// Creator page URL (used to load more or filter by tag).
+    var creatorID: String?
+    var title: String
+    var text: String
+    var pageURL: String?
+    var publishedAt: Double?
+    var addedAt: Double?
+    var tags: [String]
+    var media: [MediaItem]
+    var durationSeconds: Double?
+    var popularity: Int?
+
+    init(
+        id: String,
+        sourceID: String,
+        sourceName: String,
+        creator: String? = nil,
+        creatorID: String? = nil,
+        title: String,
+        text: String = "",
+        pageURL: String? = nil,
+        publishedAt: Double? = nil,
+        addedAt: Double? = nil,
+        tags: [String] = [],
+        media: [MediaItem] = [],
+        durationSeconds: Double? = nil,
+        popularity: Int? = nil
+    ) {
+        self.id = id
+        self.sourceID = sourceID
+        self.sourceName = sourceName
+        self.creator = creator
+        self.creatorID = creatorID
+        self.title = title
+        self.text = text
+        self.pageURL = pageURL
+        self.publishedAt = publishedAt
+        self.addedAt = addedAt
+        self.tags = tags
+        self.media = media
+        self.durationSeconds = durationSeconds
+        self.popularity = popularity
+    }
+
+    var shortTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed.count > 120 ? String(trimmed.prefix(120)) + "…" : trimmed
+        }
+        let firstLine = text.split(whereSeparator: { $0.isNewline }).first.map(String.init) ?? ""
+        let clean = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty {
+            return clean.count > 120 ? String(clean.prefix(120)) + "…" : clean
+        }
+        return "Untitled post"
+    }
+
+    var hasVideo: Bool { media.contains { $0.isVideoVisual } }
+    var hasImage: Bool { media.contains { $0.isPicture } }
+    var hasAudio: Bool { media.contains { $0.isAudioFile } }
+    var isTextOnly: Bool { media.isEmpty }
+    var mediaCount: Int { media.count }
+
+    /// First thumbnail that exists, used for the post card.
+    var thumbnailURL: String? {
+        media.compactMap { $0.thumbnailURL }.first
+    }
+
+    var primaryMedia: MediaItem? {
+        media.first(where: { $0.isVideoVisual }) ?? media.first
+    }
+
+    var aspectRatio: Double? {
+        media.compactMap { $0.aspectRatio }.first(where: { $0 > 0 })
+    }
+
+    /// Explicit tags plus hashtags found in the title and text.
+    var allTags: [String] {
+        PostText.normalizedTags(tags + PostText.hashtags(in: title + " " + text))
+    }
+
+    func matches(type: PostTypeFilter) -> Bool {
+        switch type {
+        case .all: return true
+        case .photos: return hasImage
+        case .videos: return hasVideo
+        case .audio: return hasAudio
+        case .text: return isTextOnly
+        case .nonText: return !isTextOnly
+        }
+    }
+}
+
+struct MediaPostPage {
+    var posts: [MediaPost]
+    var hasMore: Bool
+    var total: Int?
+
+    init(posts: [MediaPost], hasMore: Bool, total: Int? = nil) {
+        self.posts = posts
+        self.hasMore = hasMore
+        self.total = total
+    }
+
+    static func empty() -> MediaPostPage {
+        MediaPostPage(posts: [], hasMore: false, total: nil)
     }
 }
 

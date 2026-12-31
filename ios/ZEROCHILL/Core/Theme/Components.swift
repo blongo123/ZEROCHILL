@@ -199,6 +199,8 @@ struct PillLabel: View {
 struct RemoteImage: View {
     let url: URL?
     var contentMode: ContentMode = .fill
+    /// Headers for the image request (Referer, User-Agent). Empty uses host defaults.
+    var headers: [String: String] = [:]
     @State private var image: UIImage?
     @State private var didFail = false
 
@@ -217,7 +219,7 @@ struct RemoteImage: View {
                 }
             }
         }
-        .task(id: url?.absoluteString) {
+        .task(id: "\(url?.absoluteString ?? "")|\(ImageFetcher.cacheKey(url: "", headers: headers))|\(headers.count)") {
             await load()
         }
     }
@@ -230,14 +232,14 @@ struct RemoteImage: View {
             return
         }
         let key = url.absoluteString
-        if let hit = ImageFetcher.cached(url: key) {
+        if let hit = ImageFetcher.cached(url: key, headers: headers) {
             image = hit
             didFail = false
             return
         }
         image = nil
         didFail = false
-        let loaded = await ImageFetcher.load(url: key, headers: [:])
+        let loaded = await ImageFetcher.load(url: key, headers: headers)
         if Task.isCancelled { return }
         if let loaded = loaded {
             image = loaded

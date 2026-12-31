@@ -38,6 +38,17 @@ final class PawchiveSource: SourceAdapter {
         SourceCapabilities(creatorSearch: true, mediaSearch: true, feeds: false, galleries: true, links: false, featuredShelf: true)
     }
 
+    var imageHeaders: [String: String] {
+        var headers: [String: String] = [
+            "User-Agent": config.userAgent,
+            "Accept": "image/*,video/*,*/*;q=0.8"
+        ]
+        headers["Referer"] = config.baseUrl
+        return headers
+    }
+
+    var postsPerPage: Int { max(10, min(config.pageSize, 60)) }
+
     // MARK: - Request helpers
 
     private var timeout: TimeInterval {
@@ -154,6 +165,272 @@ final class PawchiveSource: SourceAdapter {
         let items = await mediaItems(from: rawRows, creatorName: creator.name, creatorPage: creator.pageURL, allowDetails: true)
         let hasMore = rawRows.count >= config.pageSize
         return SourcePage(items: items, hasMore: hasMore && !items.isEmpty, nextPage: hasMore ? safePage + 1 : nil)
+    }
+
+    // MARK: - Creator posts (paged, with text, tags and dates)
+
+    func creatorPosts(creator: CreatorItem, request: PostRequest) async throws -> MediaPostPage {
+        try ensureEnabled()
+        guard let parts = creatorParts(from: creator.pageURL) else {
+            throw SourceError.parsing("Pawchive creator link")
+        }
+        let wantedTag = PostText.tagKey(request.tag ?? "")
+        if !wantedTag.isEmpty {
+            return try await creatorPostsByTag(creator: creator, parts: parts, request: request)
+        }
+        let page = max(1, request.page)
+        let size = postsPerPage
+        let offset = (page - 1) * size
+        let route = parts.service + "/user/" + parts.id + "?o=" + String(offset)
+        guard let target = apiURL(route) else { throw SourceError.parsing("Pawchive creator route") }
+        let result = try await client.fetch(target, headers: jsonHeaders, timeout: timeout, retries: config.retryCount)
+        let rawRows = rows(from: result.data)
+        let posts = await makePosts(rows: rawRows, creatorName: creator.name, creatorPage: creator.pageURL, maxDetails: 24)
+        let hasMore = rawRows.count >= size
+        return MediaPostPage(posts: posts, hasMore: hasMore && !posts.isEmpty, total: nil)
+    }
+
+    /// Pawchive ignores tag query parameters, so a tag filter collects matching
+    /// posts across the creator's listing pages and returns stable page numbers.
+    private func creatorPostsByTag(
+        creator: CreatorItem,
+        parts: (service: String, id: String),
+        request: PostRequest
+    ) async throws -> MediaPostPage {
+        let page = max(1, request.page)
+        let size = postsPerPage
+        var scanRequest = request
+        scanRequest.type = .all
+        scanRequest.minDuration = nil
+        scanRequest.maxDuration = nil
+        var sortPairs: [(String, String)] = []
+        switch request.sort {
+        case .oldest: sortPairs.append(("sort", "oldest"))
+        case .popular: sortPairs.append(("sort", "popular"))
+        case .attachments: sortPairs.append(("sort", "attachments"))
+        default: break
+        }
+        let maxServerPages = 8
+        var matched: [[String: Any]] = []
+        var serverPage = 1
+        var exhausted = false
+        while matched.count < page * size && serverPage <= maxServerPages && !exhausted {
+            let offset = (serverPage - 1) * size
+            var route = parts.service + "/user/" + parts.id + "?o=" + String(offset)
+            for pair in sortPairs {
+                route += "&" + pair.0 + "=" + pair.1.urlEncoded
+            }
+            guard let target = apiURL(route) else { throw SourceError.parsing("Pawchive creator route") }
+            let result = try await client.fetch(target, headers: jsonHeaders, timeout: timeout, retries: config.retryCount)
+            let pageRows = rows(from: result.data)
+            if pageRows.count < size { exhausted = true }
+            if pageRows.isEmpty { break }
+            for row in pageRows {
+                guard let post = makePost(row: row, detail: nil, creatorName: creator.name, creatorPage: creator.pageURL) else { continue }
+                guard PostQuery.matches(post, request: scanRequest, serverTagsHandled: false) else { continue }
+                matched.append(row)
+            }
+            serverPage += 1
+        }
+        let start = (page - 1) * size
+        let slice = start < matched.count ? Array(matched[start..<min(start + size, matched.count)]) : []
+        let posts = await makePosts(rows: slice, creatorName: creator.name, creatorPage: creator.pageURL, maxDetails: 24)
+        let sorted = PostQuery.sort(posts, by: request.sort)
+        let hasMore: Bool
+        if exhausted {
+            hasMore = matched.count > page * size
+        } else if matched.count >= page * size {
+            hasMore = true
+        } else {
+            hasMore = false
+        }
+        let total: Int? = exhausted ? matched.count : nil
+        return MediaPostPage(posts: sorted, hasMore: hasMore && !sorted.isEmpty, total: total)
+    }
+
+    func searchPosts(query: String, page: Int, request: PostRequest) async throws -> MediaPostPage {
+        try ensureEnabled()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return MediaPostPage.empty() }
+        let safePage = max(1, page)
+        let size = postsPerPage
+        let offset = (safePage - 1) * size
+        let route = "posts?q=" + trimmed.urlEncoded + "&o=" + String(offset)
+        guard let target = apiURL(route) else { throw SourceError.parsing("Pawchive search route") }
+        let result = try await client.fetch(target, headers: jsonHeaders, timeout: timeout, retries: config.retryCount)
+        let rawRows = rows(from: result.data)
+        let posts = await makePosts(rows: rawRows, creatorName: nil, creatorPage: nil, maxDetails: 12)
+        let hasMore = rawRows.count >= size
+        return MediaPostPage(posts: posts, hasMore: hasMore && !posts.isEmpty, total: nil)
+    }
+
+    func postDetail(for post: MediaPost) async throws -> MediaPost {
+        try ensureEnabled()
+        guard let parts = postParts(from: post.pageURL),
+              let detail = await postDetailRaw(service: parts.service, user: parts.user, postID: parts.postID) else {
+            return post
+        }
+        return makePost(row: detail, detail: nil, creatorName: post.creator, creatorPage: post.creatorID) ?? post
+    }
+
+    private func makePosts(
+        rows rawRows: [[String: Any]],
+        creatorName: String?,
+        creatorPage: String?,
+        maxDetails: Int
+    ) async -> [MediaPost] {
+        var details: [Int: [String: Any]] = [:]
+        var pending: [(Int, String, String, String)] = []
+        for (index, row) in rawRows.enumerated() {
+            let service = string(row, "service")
+            let user = string(row, "user")
+            let postID = string(row, "id")
+            guard isValidService(service), isValidID(user), isValidID(postID) else { continue }
+            let state = string(row, "preview_state")
+            let hasFull = (row["has_full"] as? Bool) == true
+            let noFiles = files(in: row).isEmpty
+            let noContent = string(row, "content").isEmpty
+            let needsFiles = noFiles && ((hasFull && (state == "pending" || state == "scraped")) || noContent)
+            let needsContent = noContent && hasFull
+            if needsFiles || needsContent {
+                pending.append((index, service, user, postID))
+            }
+        }
+        pending = Array(pending.prefix(maxDetails))
+        var cursor = 0
+        while cursor < pending.count {
+            let batch = Array(pending[cursor..<min(cursor + 6, pending.count)])
+            cursor += batch.count
+            await withTaskGroup(of: (Int, [String: Any]?).self) { group in
+                for entry in batch {
+                    let index = entry.0
+                    let service = entry.1
+                    let user = entry.2
+                    let postID = entry.3
+                    group.addTask { [weak self] in
+                        guard let self = self else { return (index, nil) }
+                        let detail = await self.postDetailRaw(service: service, user: user, postID: postID)
+                        return (index, detail)
+                    }
+                }
+                for await (index, detail) in group {
+                    if let detail = detail { details[index] = detail }
+                }
+            }
+        }
+        var posts: [MediaPost] = []
+        var seen = Set<String>()
+        for (index, row) in rawRows.enumerated() {
+            guard let post = makePost(row: row, detail: details[index], creatorName: creatorName, creatorPage: creatorPage) else { continue }
+            if seen.insert(post.id).inserted { posts.append(post) }
+        }
+        return posts
+    }
+
+    private func postDetailRaw(service: String, user: String, postID: String) async -> [String: Any]? {
+        let route = service + "/user/" + user + "/post/" + postID
+        guard let target = apiURL(route) else { return nil }
+        guard let result = try? await client.fetch(target, headers: jsonHeaders, timeout: timeout, retries: 0),
+              let object = result.jsonObject as? [String: Any] else { return nil }
+        return (object["post"] as? [String: Any]) ?? object
+    }
+
+    private func makePost(
+        row: [String: Any],
+        detail: [String: Any]?,
+        creatorName: String?,
+        creatorPage: String?
+    ) -> MediaPost? {
+        let service = string(row, "service")
+        let user = string(row, "user")
+        let postID = string(row, "id")
+        guard isValidService(service), isValidID(user), isValidID(postID) else { return nil }
+        let source = detail ?? row
+        let titleRaw = firstNonEmpty([string(source, "title"), string(row, "title"), string(row, "substring")])
+        let contentHTML = firstNonEmpty([string(source, "content"), string(row, "content")])
+        let text = PostText.plain(fromHTML: contentHTML)
+        var tagList = PostText.parseTags(source["tags"])
+        if tagList.isEmpty { tagList = PostText.parseTags(row["tags"]) }
+        let published = PostText.parseDate(source["published"]) ?? PostText.parseDate(row["published"])
+        let added = PostText.parseDate(source["added"]) ?? PostText.parseDate(row["added"])
+        let creatorLink = pageURL(service: service, creatorID: user)
+        let postPage = creatorLink + "/post/" + postID
+        let postRecordID = "pawchive|post|" + service + "|" + user + "|" + postID
+        var fileList = files(in: source)
+        if fileList.isEmpty { fileList = files(in: row) }
+        let title = titleRaw.isEmpty ? (text.isEmpty ? "Pawchive #" + postID : shortTitle(text)) : titleRaw
+        let tags = PostText.normalizedTags(tagList + PostText.hashtags(in: title + " " + text))
+        let resolvedCreator = creatorName ?? ("Creator " + user)
+        var media: [MediaItem] = []
+        var seenMedia = Set<String>()
+        for file in fileList {
+            guard var item = mediaItem(
+                file: file,
+                service: service,
+                user: user,
+                postID: postID,
+                postTitle: title,
+                postPage: postPage,
+                creatorName: resolvedCreator,
+                creatorPage: creatorPage
+            ) else { continue }
+            guard seenMedia.insert(item.id).inserted else { continue }
+            item.creator = resolvedCreator
+            item.creatorID = creatorPage ?? creatorLink
+            item.postID = postRecordID
+            item.postText = text
+            item.publishedAt = published
+            item.addedAt = added
+            item.tags = tags
+            if let url = item.mediaURL, PostText.isAudioURL(url) { item.isAudio = true }
+            media.append(item)
+        }
+        var duration: Double?
+        for item in media {
+            if let value = item.durationSeconds, value > (duration ?? 0) { duration = value }
+        }
+        return MediaPost(
+            id: postRecordID,
+            sourceID: id,
+            sourceName: displayName,
+            creator: resolvedCreator,
+            creatorID: creatorPage ?? creatorLink,
+            title: title,
+            text: text,
+            pageURL: postPage,
+            publishedAt: published,
+            addedAt: added,
+            tags: tags,
+            media: media,
+            durationSeconds: duration,
+            popularity: nil
+        )
+    }
+
+    private func postParts(from pageURL: String?) -> (service: String, user: String, postID: String)? {
+        guard let raw = pageURL, let url = URL(string: raw) else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        guard parts.count >= 5, parts[1] == "user", parts[3] == "post" else { return nil }
+        let service = parts[0]
+        let user = parts[2]
+        let postID = parts[4]
+        guard isValidService(service), isValidID(user), isValidID(postID) else { return nil }
+        return (service, user, postID)
+    }
+
+    private func firstNonEmpty(_ values: [String]) -> String {
+        for value in values {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
+    }
+
+    private func shortTitle(_ raw: String) -> String {
+        let line = raw.split(whereSeparator: { $0.isNewline }).first.map(String.init) ?? raw
+        let value = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.isEmpty { return "Untitled" }
+        return value.count > 100 ? String(value.prefix(100)) + "…" : value
     }
 
     // MARK: - Post media

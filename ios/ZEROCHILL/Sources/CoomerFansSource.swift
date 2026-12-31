@@ -1,7 +1,7 @@
 import Foundation
 import SwiftSoup
 
-/// CoomerFans (coomerfans.com) adapter: creator search, creator galleries and
+/// CoomerFans (coomerfans.com) adapter: creator search, paged creator posts and
 /// post media, read from the public HTML pages.
 ///
 /// URL shapes:
@@ -17,7 +17,6 @@ final class CoomerFansSource: SourceAdapter {
     private let global: SourceConfig.GlobalSettings
     private let client: HTTPClient
     private let resultPageSize = 30
-    private let maxItemsPerPage = 240
     private let detailBatchSize = 6
 
     init(
@@ -37,6 +36,17 @@ final class CoomerFansSource: SourceAdapter {
     var capabilities: SourceCapabilities {
         SourceCapabilities(creatorSearch: true, mediaSearch: false, feeds: false, galleries: true, links: true)
     }
+
+    var imageHeaders: [String: String] {
+        var headers: [String: String] = [
+            "User-Agent": config.userAgent,
+            "Accept": "image/*,video/*,*/*;q=0.8"
+        ]
+        headers["Referer"] = config.baseUrl
+        return headers
+    }
+
+    var postsPerPage: Int { resultPageSize }
 
     // MARK: - Request helpers
 
@@ -148,16 +158,16 @@ final class CoomerFansSource: SourceAdapter {
         return creators
     }
 
-    // MARK: - Creator galleries
+    // MARK: - Creator posts (one page of posts, with text, dates and tags)
 
-    func creatorMedia(creator: CreatorItem, page: Int) async throws -> SourcePage<MediaItem> {
+    func creatorPosts(creator: CreatorItem, request: PostRequest) async throws -> MediaPostPage {
         try ensureEnabled()
         guard let creatorURL = URL(string: creator.pageURL),
               let host = creatorURL.host?.lowercased(),
               host == baseHost || host == "www." + baseHost else {
             throw SourceError.parsing("CoomerFans creator link")
         }
-        let safePage = max(1, page)
+        let safePage = max(1, request.page)
         guard var components = URLComponents(url: creatorURL, resolvingAgainstBaseURL: false) else {
             throw SourceError.parsing("CoomerFans creator route")
         }
@@ -176,67 +186,78 @@ final class CoomerFansSource: SourceAdapter {
             throw SourceError.parsing("CoomerFans creator page")
         }
         let cards = parsePostCards(document, base: result.finalURL)
-        guard !cards.isEmpty else { return SourcePage.empty() }
+        guard !cards.isEmpty else { return MediaPostPage.empty() }
         let hasNext = hasNextPage(document, currentPage: safePage) || cards.count >= resultPageSize
-
-        var items: [MediaItem] = []
-        var seen = Set<String>()
-        var firstError: String?
-        var cursor = 0
-        while cursor < cards.count && items.count < maxItemsPerPage {
-            let end = min(cursor + detailBatchSize, cards.count)
-            let batch = Array(cards[cursor..<end])
-            let batchStart = cursor
-            cursor = end
-            await withTaskGroup(of: (Int, [MediaItem], String?).self) { group in
-                for (offset, card) in batch.enumerated() {
-                    let index = batchStart + offset
-                    group.addTask { [weak self] in
-                        guard let self = self else { return (index, [], nil) }
-                        do {
-                            let media = try await self.fetchPostItems(
-                                at: card.url,
-                                fallbackTitle: card.title,
-                                fallbackCreator: creator.name,
-                                fallbackCreatorPage: creator.pageURL,
-                                fallbackThumb: card.thumbnail
-                            )
-                            return (index, media, nil)
-                        } catch {
-                            return (index, [], error.localizedDescription)
-                        }
-                    }
-                }
-                var batchResults: [(Int, [MediaItem], String?)] = []
-                for await entry in group { batchResults.append(entry) }
-                batchResults.sort { $0.0 < $1.0 }
-                for entry in batchResults {
-                    if let error = entry.2 {
-                        if firstError == nil { firstError = error }
-                        continue
-                    }
-                    for item in entry.1 where items.count < maxItemsPerPage {
-                        if seen.insert(item.id).inserted {
-                            items.append(item)
-                        }
-                    }
-                }
-            }
-        }
-        if items.isEmpty, let error = firstError {
-            throw SourceError.blocked("CoomerFans did not return media. \(error)")
-        }
-        return SourcePage(
-            items: items,
-            hasMore: hasNext && !items.isEmpty,
-            nextPage: (hasNext && !items.isEmpty) ? safePage + 1 : nil
+        let posts = await fetchPosts(cards: cards, creator: creator)
+        return MediaPostPage(
+            posts: posts,
+            hasMore: hasNext && !posts.isEmpty,
+            total: nil
         )
+    }
+
+    func searchPosts(query: String, page: Int, request: PostRequest) async throws -> MediaPostPage {
+        MediaPostPage.empty()
+    }
+
+    func postDetail(for post: MediaPost) async throws -> MediaPost {
+        // Creator pages already read every post page, so the post is complete.
+        if !post.media.isEmpty || !post.text.isEmpty { return post }
+        try ensureEnabled()
+        guard let raw = post.pageURL, let url = URL(string: raw),
+              let host = url.host?.lowercased(),
+              host == baseHost || host == "www." + baseHost else {
+            return post
+        }
+        return try await fetchPost(
+            at: url,
+            fallbackTitle: post.title,
+            fallbackCreator: post.creator,
+            fallbackCreatorPage: post.creatorID,
+            fallbackThumb: post.thumbnailURL
+        ) ?? post
     }
 
     private struct PostCard {
         let url: URL
         let title: String
         let thumbnail: String?
+    }
+
+    private func fetchPosts(cards: [PostCard], creator: CreatorItem) async -> [MediaPost] {
+        var posts: [MediaPost] = []
+        var seen = Set<String>()
+        var cursor = 0
+        while cursor < cards.count {
+            let end = min(cursor + detailBatchSize, cards.count)
+            let batch = Array(cards[cursor..<end])
+            let batchStart = cursor
+            cursor = end
+            await withTaskGroup(of: (Int, MediaPost?).self) { group in
+                for (offset, card) in batch.enumerated() {
+                    let index = batchStart + offset
+                    group.addTask { [weak self] in
+                        guard let self = self else { return (index, nil) }
+                        let post = try? await self.fetchPost(
+                            at: card.url,
+                            fallbackTitle: card.title,
+                            fallbackCreator: creator.name,
+                            fallbackCreatorPage: creator.pageURL,
+                            fallbackThumb: card.thumbnail
+                        )
+                        return (index, post)
+                    }
+                }
+                var batchResults: [(Int, MediaPost?)] = []
+                for await entry in group { batchResults.append(entry) }
+                batchResults.sort { $0.0 < $1.0 }
+                for entry in batchResults {
+                    guard let post = entry.1 else { continue }
+                    if seen.insert(post.id).inserted { posts.append(post) }
+                }
+            }
+        }
+        return posts
     }
 
     private func parsePostCards(_ document: Document, base: URL) -> [PostCard] {
@@ -261,14 +282,14 @@ final class CoomerFansSource: SourceAdapter {
 
     // MARK: - Post media
 
-    /// Fetches one post page and returns one MediaItem per image or video.
-    private func fetchPostItems(
+    /// Fetches one post page and builds a full post with text, date, tags and media.
+    private func fetchPost(
         at postURL: URL,
         fallbackTitle: String,
         fallbackCreator: String?,
         fallbackCreatorPage: String?,
         fallbackThumb: String?
-    ) async throws -> [MediaItem] {
+    ) async throws -> MediaPost? {
         let result = try await client.fetchText(
             postURL,
             headers: pageHeaders,
@@ -279,13 +300,13 @@ final class CoomerFansSource: SourceAdapter {
         guard let document = HTML.document(result.text, baseURL: result.finalURL.absoluteString) else {
             throw SourceError.parsing("CoomerFans post page")
         }
-        guard let body = HTML.first(document, "div.post-body") else {
-            return []
-        }
         let pageID = postID(from: postURL)
+        let postPage = canonicalURL(result.finalURL)
         let heading = HTML.text(HTML.first(document, "div.post-wrap h1"))
+            .isEmpty ? HTML.text(HTML.first(document, "h1")) : HTML.text(HTML.first(document, "div.post-wrap h1"))
         let title = shortTitle(heading.isEmpty ? fallbackTitle : heading, fallback: "CoomerFans #" + pageID)
 
+        // Author name and creator link.
         let authorName = HTML.text(HTML.first(document, "span.model-name"))
         var authorURL: String?
         for anchor in HTML.select(document, "a[href]") {
@@ -300,37 +321,79 @@ final class CoomerFansSource: SourceAdapter {
         let creator = authorName.isEmpty ? fallbackCreator : authorName
         let creatorPage = authorURL ?? fallbackCreatorPage
 
-        var media: [(url: String, kind: MediaKind)] = []
-        var seenURLs = Set<String>()
-        for element in HTML.select(body, "img, source, video") {
-            var raw = HTML.attr(element, "src")
-            if raw.isEmpty { raw = HTML.attr(element, "data-src") }
-            guard !raw.isEmpty,
-                  let resolved = normalizeURL(raw, base: result.finalURL) else { continue }
-            let lower = resolved.lowercased()
-            if lower.contains("istorage") || lower.contains("avatar") || lower.contains("logo") || lower.contains("icon") {
-                continue
+        // Post caption text.
+        var text = ""
+        let textSelectors = ["div.post-content", "div.post-caption", "div.post-description", "div.post-text", "p.post-caption"]
+        for selector in textSelectors {
+            let value = HTML.text(HTML.first(document, selector))
+            if !value.isEmpty {
+                text = value
+                break
             }
-            let tag = element.tagName().lowercased()
-            let kind: MediaKind
-            if tag == "source" || tag == "video" || isDirectVideoURL(resolved) {
-                kind = .video
-            } else if lower.contains(".gif") {
-                kind = .animated
-            } else {
-                kind = .image
-            }
-            guard kind == .video || isDirectImageURL(resolved) || lower.contains("coomerfans") else { continue }
-            guard seenURLs.insert(resolved).inserted else { continue }
-            media.append((resolved, kind))
         }
-        guard !media.isEmpty else { return [] }
+        if text.isEmpty {
+            let meta = HTML.attr(HTML.first(document, "meta[name=description]"), "content")
+            let decoded = PostText.decodeEntities(meta)
+            if !decoded.isEmpty, decoded.count <= 2000 { text = decoded }
+        }
+
+        // Post date.
+        var dateText = HTML.text(HTML.first(document, "div.post-date"))
+        if dateText.isEmpty { dateText = HTML.text(HTML.first(document, "span.post-date")) }
+        var published = PostText.parseDate(dateText)
+        if published == nil {
+            let datetime = HTML.attr(HTML.first(document, "time"), "datetime")
+            published = PostText.parseDate(datetime)
+        }
+
+        // Tags from tag links and hashtags in the caption.
+        var tagList: [String] = []
+        for anchor in HTML.select(document, "a[href]") {
+            let href = HTML.attr(anchor, "href").lowercased()
+            let label = HTML.text(anchor)
+            guard !label.isEmpty, label.count <= 40 else { continue }
+            if href.contains("/tag/") || href.contains("/tags/") || href.contains("tag=") {
+                tagList.append(label)
+            } else if label.hasPrefix("#") {
+                tagList.append(String(label.dropFirst()))
+            }
+        }
+        let tags = PostText.normalizedTags(tagList + PostText.hashtags(in: title + " " + text))
+
+        // Media inside the post body.
+        var entries: [(url: String, kind: MediaKind)] = []
+        var seenURLs = Set<String>()
+        if let body = HTML.first(document, "div.post-body") {
+            for element in HTML.select(body, "img, source, video") {
+                var raw = HTML.attr(element, "src")
+                if raw.isEmpty { raw = HTML.attr(element, "data-src") }
+                guard !raw.isEmpty,
+                      let resolved = normalizeURL(raw, base: result.finalURL) else { continue }
+                let lower = resolved.lowercased()
+                if lower.contains("istorage") || lower.contains("avatar") || lower.contains("logo") || lower.contains("icon") {
+                    continue
+                }
+                let tag = element.tagName().lowercased()
+                let kind: MediaKind
+                if tag == "source" || tag == "video" || isDirectVideoURL(resolved) {
+                    kind = .video
+                } else if lower.contains(".gif") {
+                    kind = .animated
+                } else {
+                    kind = .image
+                }
+                guard kind == .video || isDirectImageURL(resolved) || lower.contains("coomerfans") else { continue }
+                guard seenURLs.insert(resolved).inserted else { continue }
+                entries.append((resolved, kind))
+            }
+        }
 
         let poster = HTML.absURL(HTML.first(document, "video[poster]"), "poster", base: result.finalURL)
-        let firstImage = media.first(where: { $0.kind != .video })?.url
-        let postPage = result.finalURL.absoluteString
-        var items: [MediaItem] = []
-        for (index, entry) in media.enumerated() {
+        let firstImage = entries.first(where: { $0.kind != .video })?.url
+        let postRecordID = "coomerfans|post|" + pageID
+        var media: [MediaItem] = []
+        var duration: Double?
+        for (index, entry) in entries.enumerated() {
             let thumb: String?
             if entry.kind == .video {
                 thumb = poster ?? fallbackThumb ?? firstImage
@@ -338,7 +401,7 @@ final class CoomerFansSource: SourceAdapter {
                 thumb = entry.url
             }
             let itemID = "coomerfans|post|" + pageID + "|" + String(index) + "|" + entry.url
-            items.append(MediaItem(
+            var item = MediaItem(
                 id: itemID,
                 title: title,
                 thumbnailURL: thumb,
@@ -348,10 +411,33 @@ final class CoomerFansSource: SourceAdapter {
                 sourceID: id,
                 sourceName: displayName,
                 creator: creator,
-                creatorID: creatorPage
-            ))
+                creatorID: creatorPage,
+                postID: postRecordID,
+                postText: text,
+                publishedAt: published,
+                addedAt: published,
+                tags: tags,
+                isAudio: PostText.isAudioURL(entry.url) ? true : nil
+            )
+            if PostText.isAudioURL(entry.url) { item.isAudio = true; duration = duration ?? 0 }
+            media.append(item)
         }
-        return items
+        return MediaPost(
+            id: postRecordID,
+            sourceID: id,
+            sourceName: displayName,
+            creator: creator,
+            creatorID: creatorPage,
+            title: title,
+            text: text,
+            pageURL: postPage,
+            publishedAt: published,
+            addedAt: published,
+            tags: tags,
+            media: media,
+            durationSeconds: duration,
+            popularity: nil
+        )
     }
 
     // MARK: - Pasted links
@@ -367,15 +453,16 @@ final class CoomerFansSource: SourceAdapter {
         let parts = target.pathComponents.filter { $0 != "/" && !$0.isEmpty }
         guard let first = parts.first?.lowercased() else { throw SourceError.notFound }
         if first == "p" {
-            let items = try await fetchPostItems(
+            guard let post = try await fetchPost(
                 at: target,
                 fallbackTitle: "CoomerFans #" + (parts.count > 1 ? parts[1] : ""),
                 fallbackCreator: nil,
                 fallbackCreatorPage: nil,
                 fallbackThumb: nil
-            )
-            guard !items.isEmpty else { throw SourceError.empty("This CoomerFans post has no media.") }
-            return SourcePage(items: items, hasMore: false, nextPage: nil)
+            ), !post.media.isEmpty else {
+                throw SourceError.empty("This CoomerFans post has no media.")
+            }
+            return SourcePage(items: post.media, hasMore: false, nextPage: nil)
         }
         if first == "u", parts.count >= 4 {
             let decoded = parts[3].removingPercentEncoding ?? parts[3]
@@ -389,6 +476,17 @@ final class CoomerFansSource: SourceAdapter {
             return try await creatorMedia(creator: creator, page: page)
         }
         throw SourceError.notFound
+    }
+
+    /// Flat media for older callers (Spotlight links, feeds).
+    func creatorMedia(creator: CreatorItem, page: Int) async throws -> SourcePage<MediaItem> {
+        let result = try await creatorPosts(creator: creator, request: PostRequest(page: page))
+        let items = result.posts.flatMap { $0.media }
+        return SourcePage(
+            items: items,
+            hasMore: result.hasMore,
+            nextPage: result.hasMore ? page + 1 : nil
+        )
     }
 
     // MARK: - Playback resolution
@@ -411,14 +509,16 @@ final class CoomerFansSource: SourceAdapter {
               postURL.host?.lowercased() == baseHost || postURL.host?.lowercased() == "www." + baseHost else {
             throw SourceError.parsing("CoomerFans post link")
         }
-        let expanded = try await fetchPostItems(
+        guard let post = try await fetchPost(
             at: postURL,
             fallbackTitle: item.title,
             fallbackCreator: item.creator,
             fallbackCreatorPage: item.creatorID,
             fallbackThumb: item.thumbnailURL
-        )
-        let media = expanded.map { entry -> ResolvedMedia in
+        ) else {
+            throw SourceError.empty("This CoomerFans post has no media.")
+        }
+        let media = post.media.map { entry -> ResolvedMedia in
             let referer = entry.pageURL ?? config.baseUrl
             return ResolvedMedia(
                 url: entry.mediaURL ?? "",
