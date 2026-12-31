@@ -131,9 +131,9 @@ final class PawchiveSource: SourceAdapter {
         let route = "posts?q=" + trimmed.urlEncoded + "&o=" + String(offset)
         guard let target = apiURL(route) else { throw SourceError.parsing("Pawchive search route") }
         let result = try await client.fetch(target, headers: jsonHeaders, timeout: timeout, retries: config.retryCount)
-        let rows = rows(from: result.data)
-        let items = await mediaItems(from: rows, creatorName: nil, creatorPage: nil, allowDetails: safePage == 1)
-        let hasMore = rows.count >= config.pageSize
+        let rawRows = rows(from: result.data)
+        let items = await mediaItems(from: rawRows, creatorName: nil, creatorPage: nil, allowDetails: safePage == 1)
+        let hasMore = rawRows.count >= config.pageSize
         return SourcePage(items: items, hasMore: hasMore && !items.isEmpty, nextPage: hasMore ? safePage + 1 : nil)
     }
 
@@ -149,9 +149,9 @@ final class PawchiveSource: SourceAdapter {
         let route = parts.service + "/user/" + parts.id + "?o=" + String(offset)
         guard let target = apiURL(route) else { throw SourceError.parsing("Pawchive creator route") }
         let result = try await client.fetch(target, headers: jsonHeaders, timeout: timeout, retries: config.retryCount)
-        let rows = rows(from: result.data)
-        let items = await mediaItems(from: rows, creatorName: creator.name, creatorPage: creator.pageURL, allowDetails: true)
-        let hasMore = rows.count >= config.pageSize
+        let rawRows = rows(from: result.data)
+        let items = await mediaItems(from: rawRows, creatorName: creator.name, creatorPage: creator.pageURL, allowDetails: true)
+        let hasMore = rawRows.count >= config.pageSize
         return SourcePage(items: items, hasMore: hasMore && !items.isEmpty, nextPage: hasMore ? safePage + 1 : nil)
     }
 

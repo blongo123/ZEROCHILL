@@ -22,6 +22,16 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
+      - name: Cache Swift packages and DerivedData
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/build/DerivedData
+            ~/Library/Caches/org.swift.swiftpm
+          key: ios-dd-v1-${{ runner.os }}-${{ hashFiles('ios/ZEROCHILL.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            ios-dd-v1-${{ runner.os }}-
+
       - name: Build unsigned IPA
         run: bash ios/scripts/build-unsigned-ipa.sh
 
