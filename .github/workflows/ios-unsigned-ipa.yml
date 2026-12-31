@@ -38,7 +38,7 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ZEROCHILL-ipa
+          name: ZEROCHILL-ipa-${{ github.run_number }}
           path: ios/build/ZEROCHILL.ipa
 
       - name: Update rolling ios-latest release
@@ -46,7 +46,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
+          BUILD_NUMBER="$(cat ios/build/build-number.txt 2>/dev/null || date -u +%Y%m%d%H%M)"
+          STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          NOTES="Unsigned iOS build, 18+ only. Install with AltStore, SideStore or Sideloadly."$'\n\n'"Last build: $STAMP from commit ${{ github.sha }} (build $BUILD_NUMBER)."$'\n'"Download ZEROCHILL.ipa from the Assets section below."
           if ! gh release view ios-latest >/dev/null 2>&1; then
-            gh release create ios-latest --title "ZEROCHILL iOS (unsigned IPA)" --notes "Unsigned iOS build, 18+ only. Install with AltStore, SideStore or Sideloadly. Last build from ${{ github.sha }}."
+            gh release create ios-latest --title "ZEROCHILL iOS (unsigned IPA)" --notes "$NOTES"
+          else
+            gh release edit ios-latest --title "ZEROCHILL iOS (unsigned IPA)" --notes "$NOTES"
           fi
           gh release upload ios-latest ios/build/ZEROCHILL.ipa#ZEROCHILL.ipa --clobber

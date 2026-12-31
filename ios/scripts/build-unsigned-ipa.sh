@@ -18,6 +18,8 @@ ARCHIVE="$BUILD_DIR/ZEROCHILL.xcarchive"
 STAGING="$BUILD_DIR/ipa-staging"
 OUTPUT="${1:-$BUILD_DIR/ZEROCHILL.ipa}"
 LOG="$BUILD_DIR/xcodebuild.log"
+# Every build gets a new, higher build number so a new IPA replaces an old install.
+BUILD_NUMBER="${BUILD_NUMBER:-$(date -u +%Y%m%d%H%M)}"
 
 if ! command -v xcodebuild >/dev/null 2>&1; then
   echo "error: xcodebuild not found. Run this script on macOS with Xcode 16 or newer." >&2
@@ -25,9 +27,10 @@ if ! command -v xcodebuild >/dev/null 2>&1; then
 fi
 
 mkdir -p "$BUILD_DIR"
+printf '%s' "$BUILD_NUMBER" > "$BUILD_DIR/build-number.txt"
 rm -rf "$ARCHIVE" "$STAGING" "$OUTPUT"
 
-echo "==> Archiving $SCHEME (Release, unsigned). The first build resolves Swift packages and needs internet."
+echo "==> Archiving $SCHEME (Release, unsigned, build $BUILD_NUMBER). The first build resolves Swift packages and needs internet."
 set +e
 xcodebuild archive \
   -project "$PROJECT" \
@@ -40,7 +43,8 @@ xcodebuild archive \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \
   CODE_SIGN_ENTITLEMENTS="" \
-  DEVELOPMENT_TEAM="" >"$LOG" 2>&1
+  DEVELOPMENT_TEAM="" \
+  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" >"$LOG" 2>&1
 STATUS=$?
 set -e
 
@@ -73,6 +77,6 @@ cp -R "$APP" "$STAGING/Payload/"
 (cd "$STAGING" && /usr/bin/zip -qry "$OUTPUT" Payload)
 rm -rf "$STAGING"
 
-echo "==> Done"
+echo "==> Done (build $BUILD_NUMBER)"
 ls -lh "$OUTPUT"
 shasum -a 256 "$OUTPUT"
