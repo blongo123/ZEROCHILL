@@ -373,7 +373,6 @@ final class PawchiveSource: SourceAdapter {
         let source = detail ?? row
         let titleRaw = firstNonEmpty([string(source, "title"), string(row, "title"), string(row, "substring")])
         let contentHTML = firstNonEmpty([string(source, "content"), string(row, "content")])
-        let text = PostText.plain(fromHTML: contentHTML)
         var tagList = PostText.parseTags(source["tags"])
         if tagList.isEmpty { tagList = PostText.parseTags(row["tags"]) }
         let published = PostText.parseDate(source["published"]) ?? PostText.parseDate(row["published"])
@@ -381,10 +380,12 @@ final class PawchiveSource: SourceAdapter {
         let creatorLink = pageURL(service: service, creatorID: user)
         let postPage = creatorLink + "/post/" + postID
         let postRecordID = "pawchive|post|" + service + "|" + user + "|" + postID
+        let text = PostText.plain(fromHTML: contentHTML, baseURL: postPage)
+        let displayText = PostText.displayText(text)
         var fileList = files(in: source)
         if fileList.isEmpty { fileList = files(in: row) }
-        let title = titleRaw.isEmpty ? (text.isEmpty ? "Pawchive #" + postID : shortTitle(text)) : titleRaw
-        let tags = PostText.normalizedTags(tagList + PostText.hashtags(in: title + " " + text))
+        let title = titleRaw.isEmpty ? (displayText.isEmpty ? "Pawchive #" + postID : shortTitle(displayText)) : titleRaw
+        let tags = PostText.normalizedTags(tagList + PostText.hashtags(in: title + " " + displayText))
         let resolvedCreator = creatorName ?? ("Creator " + user)
         var media: [MediaItem] = []
         var seenMedia = Set<String>()

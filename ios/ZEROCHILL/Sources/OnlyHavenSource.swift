@@ -273,7 +273,7 @@ final class OnlyHavenSource: SourceAdapter {
         if updated.publishedAt == nil { updated.publishedAt = post.publishedAt }
         if updated.addedAt == nil { updated.addedAt = post.addedAt }
         if updated.pageURL == nil { updated.pageURL = post.pageURL }
-        updated.tags = PostText.normalizedTags(post.tags + updated.tags + PostText.hashtags(in: updated.title + " " + updated.text))
+        updated.tags = PostText.normalizedTags(post.tags + updated.tags + PostText.hashtags(in: updated.title + " " + PostText.displayText(updated.text)))
         return updated
     }
 
@@ -405,17 +405,23 @@ final class OnlyHavenSource: SourceAdapter {
             creatorLink = nil
         }
         let title = firstString(post, ["title"])
-        let caption = firstString(post, ["captionText", "caption", "content", "description"])
+        let captionHTML = firstString(post, ["captionHtml", "caption_html"])
+        let captionRaw = firstString(post, ["caption", "captionText", "content", "description"])
+        let caption = PostText.plain(
+            fromHTML: captionHTML.isEmpty ? captionRaw : captionHTML,
+            baseURL: creatorLink ?? baseURL.absoluteString
+        )
+        let captionDisplay = PostText.displayText(caption)
         var tagList = PostText.parseTags(post["tags"])
-        tagList = PostText.normalizedTags(tagList + PostText.hashtags(in: title + " " + caption))
+        tagList = PostText.normalizedTags(tagList + PostText.hashtags(in: title + " " + captionDisplay))
         let published = PostText.parseDate(post["published"])
         let added = PostText.parseDate(post["added"])
         let popularity = PostText.intValue(post["bookmarked"])
         let displayTitle: String
         if !title.isEmpty {
             displayTitle = title
-        } else if !caption.isEmpty {
-            displayTitle = firstLine(caption)
+        } else if !captionDisplay.isEmpty {
+            displayTitle = firstLine(captionDisplay)
         } else {
             displayTitle = creatorName
         }

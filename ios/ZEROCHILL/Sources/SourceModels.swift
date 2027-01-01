@@ -500,7 +500,8 @@ struct MediaPost: Identifiable, Hashable, Codable {
         if !trimmed.isEmpty {
             return trimmed.count > 120 ? String(trimmed.prefix(120)) + "…" : trimmed
         }
-        let firstLine = text.split(whereSeparator: { $0.isNewline }).first.map(String.init) ?? ""
+        let plainText = PostText.displayText(text)
+        let firstLine = plainText.split(whereSeparator: { $0.isNewline }).first.map(String.init) ?? ""
         let clean = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
         if !clean.isEmpty {
             return clean.count > 120 ? String(clean.prefix(120)) + "…" : clean
@@ -529,7 +530,7 @@ struct MediaPost: Identifiable, Hashable, Codable {
 
     /// Explicit tags plus hashtags found in the title and text.
     var allTags: [String] {
-        PostText.normalizedTags(tags + PostText.hashtags(in: title + " " + text))
+        PostText.normalizedTags(tags + PostText.hashtags(in: title + " " + PostText.displayText(text)))
     }
 
     func matches(type: PostTypeFilter) -> Bool {

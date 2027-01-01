@@ -328,7 +328,10 @@ final class CoomerFansSource: SourceAdapter {
         var text = ""
         let textSelectors = ["div.post-content", "div.post-caption", "div.post-description", "div.post-text", "p.post-caption"]
         for selector in textSelectors {
-            let value = HTML.text(HTML.first(document, selector))
+            guard let element = HTML.first(document, selector) else { continue }
+            let inner = (try? element.html()) ?? ""
+            var value = PostText.plain(fromHTML: inner, baseURL: result.finalURL.absoluteString)
+            if value.isEmpty { value = HTML.text(element) }
             if !value.isEmpty {
                 text = value
                 break
@@ -361,7 +364,7 @@ final class CoomerFansSource: SourceAdapter {
                 tagList.append(String(label.dropFirst()))
             }
         }
-        let tags = PostText.normalizedTags(tagList + PostText.hashtags(in: title + " " + text))
+        let tags = PostText.normalizedTags(tagList + PostText.hashtags(in: title + " " + PostText.displayText(text)))
         let popularity = parsePopularity(document)
 
         // Media inside the post body.

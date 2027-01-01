@@ -186,8 +186,8 @@ struct PostListRow: View {
                     .foregroundStyle(theme.palette.textPrimary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
-                if !post.text.isEmpty, post.text != post.title {
-                    Text(post.text)
+                if !previewText.isEmpty, previewText != post.title {
+                    Text(previewText)
                         .font(theme.font(size: 12))
                         .foregroundStyle(theme.palette.textSecondary)
                         .lineLimit(2)
@@ -212,6 +212,10 @@ struct PostListRow: View {
         .padding(10)
         .glassSurface(16, interactive: true)
         .contentShape(Rectangle())
+    }
+
+    private var previewText: String {
+        PostText.displayText(post.text)
     }
 
     private var previewTags: [String] {

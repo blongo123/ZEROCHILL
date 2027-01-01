@@ -36,16 +36,26 @@ struct LinkablePostText: View {
     }
 
     private var attributed: AttributedString {
-        let source = text
+        let parsed = PostText.segments(from: text)
+        let source = parsed.map(\.text).joined()
         let ns = source as NSString
         let full = NSRange(location: 0, length: ns.length)
         guard full.length > 0 else { return AttributedString("") }
         var spans: [(range: NSRange, url: URL)] = []
+        var offset = 0
+        for segment in parsed {
+            let length = (segment.text as NSString).length
+            if let url = segment.url, length > 0 {
+                spans.append((NSRange(location: offset, length: length), url))
+            }
+            offset += length
+        }
         if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
             for match in detector.matches(in: source, options: [], range: full) {
                 guard let url = match.url, match.range.length > 0 else { continue }
                 let scheme = url.scheme?.lowercased() ?? ""
-                if scheme == "http" || scheme == "https" {
+                if scheme == "http" || scheme == "https",
+                   !spans.contains(where: { NSIntersectionRange($0.range, match.range).length > 0 }) {
                     spans.append((match.range, url))
                 }
             }

@@ -3,7 +3,9 @@ import Foundation
 /// Text, tag and date helpers shared by every source adapter that builds posts.
 enum PostText {
     /// Converts post HTML (Pawchive content and others) into readable plain text.
-    static func plain(fromHTML raw: String) -> String {
+    /// Web links in the HTML (`<a href="...">label</a>`) become `[label](url)`.
+    /// The post page shows `label` as tappable text, like the source website.
+    static func plain(fromHTML raw: String, baseURL: String? = nil) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         if !trimmed.contains("<") { return decodeEntities(trimmed) }
@@ -11,6 +13,7 @@ enum PostText {
         let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
         text = text.replacingOccurrences(of: "(?is)<script[^>]*>.*?</script>", with: "", options: options)
         text = text.replacingOccurrences(of: "(?is)<style[^>]*>.*?</style>", with: "", options: options)
+        text = replacingAnchors(in: text, baseURL: baseURL)
         text = text.replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: options)
         text = text.replacingOccurrences(of: "(?i)</p\\s*>", with: "\n\n", options: options)
         text = text.replacingOccurrences(of: "(?i)</(div|h[1-6]|blockquote|section)\\s*>", with: "\n", options: options)
@@ -25,6 +28,165 @@ enum PostText {
         var joined = lines.joined(separator: "\n")
         joined = joined.replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
         return joined.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Replaces every `<a href="...">label</a>` with `[label](url)`. Anchors
+    /// with a non-web or missing link keep only their label text.
+    private static func replacingAnchors(in raw: String, baseURL: String?) -> String {
+        guard let regex = try? NSRegularExpression(pattern: "(?is)<a\\b([^>]*)>(.*?)</a\\s*>") else { return raw }
+        let ns = raw as NSString
+        let matches = regex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return raw }
+        let base = baseURL.flatMap { URL(string: $0) }
+        var output = ""
+        var cursor = 0
+        for match in matches {
+            if match.range.location > cursor {
+                output += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            }
+            let attrs = ns.substring(with: match.range(at: 1))
+            let inner = ns.substring(with: match.range(at: 2))
+            output += anchorText(attrs: attrs, inner: inner, base: base)
+            cursor = match.range.location + match.range.length
+        }
+        if cursor < ns.length {
+            output += ns.substring(from: cursor)
+        }
+        return output
+    }
+
+    private static func anchorText(attrs: String, inner: String, base: URL?) -> String {
+        var label = inner
+        label = label.replacingOccurrences(of: "(?i)<br\\s*/?>", with: " ", options: .regularExpression)
+        label = label.replacingOccurrences(of: "(?s)<[^>]+>", with: "", options: .regularExpression)
+        label = decodeEntities(label)
+        label = label.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let href = decodeEntities(attribute("href", in: attrs))
+        guard let url = normalizeURL(href, base: base) else { return label }
+        if label.isEmpty {
+            let hasImage = inner.range(of: "(?i)<img\\b", options: .regularExpression) != nil
+            return hasImage ? "" : url
+        }
+        let escaped = label
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+        return "[" + escaped + "](" + url + ")"
+    }
+
+    private static func attribute(_ name: String, in attrs: String) -> String {
+        let pattern = "(?i)(?:^|\\s)" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return "" }
+        let ns = attrs as NSString
+        guard let match = regex.firstMatch(in: attrs, range: NSRange(location: 0, length: ns.length)) else { return "" }
+        for group in 1...3 where group < match.numberOfRanges {
+            let range = match.range(at: group)
+            if range.location != NSNotFound {
+                return ns.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return ""
+    }
+
+    /// One piece of post text. A segment with a URL came from a `[label](url)`
+    /// web link and is shown as tappable `label` text.
+    struct Segment {
+        let text: String
+        let url: URL?
+    }
+
+    /// Splits stored post text into display text and markdown web links.
+    static func segments(from raw: String) -> [Segment] {
+        let ns = raw as NSString
+        let length = ns.length
+        var result: [Segment] = []
+        var plainStart = 0
+        var index = 0
+        while index < length {
+            if ns.character(at: index) == 0x5B, let link = markdownLink(in: ns, at: index) {
+                if index > plainStart {
+                    result.append(Segment(
+                        text: ns.substring(with: NSRange(location: plainStart, length: index - plainStart)),
+                        url: nil
+                    ))
+                }
+                result.append(Segment(text: link.label, url: link.url))
+                index = link.end
+                plainStart = index
+                continue
+            }
+            index += 1
+        }
+        if plainStart < length {
+            result.append(Segment(text: ns.substring(from: plainStart), url: nil))
+        }
+        if result.isEmpty {
+            result.append(Segment(text: raw, url: nil))
+        }
+        return result
+    }
+
+    /// Text for compact places (post cards, titles): markdown links show only
+    /// their label, not the URL.
+    static func displayText(_ raw: String) -> String {
+        segments(from: raw).map(\.text).joined()
+    }
+
+    private static func markdownLink(in ns: NSString, at start: Int) -> (label: String, url: URL?, end: Int)? {
+        let length = ns.length
+        guard start < length, ns.character(at: start) == 0x5B else { return nil }
+        var label = ""
+        var index = start + 1
+        var closed = false
+        while index < length {
+            let ch = ns.character(at: index)
+            if ch == 0x5C, index + 1 < length {
+                let next = ns.substring(with: NSRange(location: index + 1, length: 1))
+                if next == "\\" || next == "[" || next == "]" {
+                    label += next
+                } else {
+                    label += "\\" + next
+                }
+                index += 2
+                continue
+            }
+            if ch == 0x5D {
+                closed = true
+                break
+            }
+            if ch == 0x0A || ch == 0x0D || ch == 0x5B { return nil }
+            label += ns.substring(with: NSRange(location: index, length: 1))
+            index += 1
+        }
+        guard closed, index + 1 < length, ns.character(at: index + 1) == 0x28 else { return nil }
+        var cursor = index + 2
+        let urlStart = cursor
+        var depth = 1
+        while cursor < length {
+            let ch = ns.character(at: cursor)
+            if ch == 0x0A || ch == 0x0D { return nil }
+            if ch == 0x28 { depth += 1 }
+            if ch == 0x29 {
+                depth -= 1
+                if depth == 0 { break }
+            }
+            cursor += 1
+        }
+        guard depth == 0, cursor < length else { return nil }
+        let rawURL = decodeEntities(ns.substring(with: NSRange(location: urlStart, length: cursor - urlStart)))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let labelText = decodeEntities(label).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !labelText.isEmpty, !rawURL.isEmpty else { return nil }
+        let end = cursor + 1
+        let lower = rawURL.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://"),
+           let url = URL(string: rawURL),
+           let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+           url.host != nil {
+            return (labelText, url, end)
+        }
+        return (labelText, nil, end)
     }
 
     static func decodeEntities(_ raw: String) -> String {
@@ -387,7 +549,7 @@ enum PostGrouping {
         return order.compactMap { key in
             guard let media = buckets[key], let first = media.first else { return nil }
             let text = first.postText ?? ""
-            let tags = PostText.normalizedTags((first.tags ?? []) + PostText.hashtags(in: first.title + " " + text))
+            let tags = PostText.normalizedTags((first.tags ?? []) + PostText.hashtags(in: first.title + " " + PostText.displayText(text)))
             var duration: Double?
             for item in media {
                 if let value = item.durationSeconds, value > (duration ?? 0) { duration = value }

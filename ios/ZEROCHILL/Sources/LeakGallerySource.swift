@@ -601,8 +601,9 @@ final class LeakGallerySource: SourceAdapter {
         let lower = filePath.lowercased()
         let kind: MediaKind = isVideo ? .video : (lower.contains(".gif") ? .animated : .image)
         let thumbPath = cleanPath(string(row, "thumbnail_path"))
-        let caption = string(row, "caption_title")
-        let title = caption.isEmpty ? "\(username) #\(mediaID)" : caption
+        let caption = PostText.plain(fromHTML: string(row, "caption_title"), baseURL: config.baseUrl)
+        let captionDisplay = PostText.displayText(caption)
+        let title = captionDisplay.isEmpty ? "\(username) #\(mediaID)" : captionDisplay
         let added = PostText.parseDate(row["added"])
         let rawDuration = PostText.doubleValue(row["duration"])
         let duration = isVideo && (rawDuration ?? 0) > 0 ? rawDuration : nil
@@ -611,7 +612,7 @@ final class LeakGallerySource: SourceAdapter {
             views: PostText.intValue(row["views_count"] ?? row["views"])
         )
         let base = config.baseUrl.hasSuffix("/") ? config.baseUrl : config.baseUrl + "/"
-        let slug = slugify(caption)
+        let slug = slugify(captionDisplay)
         let postSegments = slug.isEmpty ? "media-" + mediaID : slug + "-" + mediaID
         let postPage = base + username + "/" + postSegments
         let profilePage = creator.pageURL
@@ -752,8 +753,8 @@ final class LeakGallerySource: SourceAdapter {
                 likes: PostText.intValue(object["likes_count"] ?? object["likes"]),
                 views: PostText.intValue(object["views_count"] ?? object["views"])
             ),
-            title: string(object, "caption_title"),
-            description: string(object, "caption_description")
+            title: PostText.displayText(PostText.plain(fromHTML: string(object, "caption_title"), baseURL: config.baseUrl)),
+            description: PostText.plain(fromHTML: string(object, "caption_description"), baseURL: config.baseUrl)
         )
     }
 

@@ -304,7 +304,7 @@ struct PostDetailView: View {
     private var postHeading: String? {
         let title = currentPost.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return nil }
-        let text = trimmedPostText
+        let text = PostText.displayText(trimmedPostText)
         guard !text.isEmpty else { return title }
         if title == text { return nil }
         let firstLine = text.split(whereSeparator: { $0.isNewline }).first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? text
