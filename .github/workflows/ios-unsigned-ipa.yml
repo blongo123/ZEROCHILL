@@ -53,8 +53,10 @@ jobs:
           ASSET="ZEROCHILL-ios-$BUILD_NUMBER.ipa"
           NOTES="Unsigned iOS build, 18+ only. Install with AltStore, SideStore, BariStore or Sideloadly."$'\n\n'"Build: $BUILD_NUMBER, made $STAMP from commit ${{ github.sha }}."$'\n'"Direct IPA link for this build (paste this into BariStore's Add IPA from a link, not the release page link):"$'\n'"${{ github.server_url }}/${{ github.repository }}/releases/download/$TAG/$ASSET"$'\n'"Always-latest link (file name ZEROCHILL.ipa):"$'\n'"${{ github.server_url }}/${{ github.repository }}/releases/download/ios-latest/ZEROCHILL.ipa"$'\n'"The IPA file is attached below."
           # One new release per build, so every new IPA is easy to find.
+          # Copy to the unique name so the asset name and the download link match.
+          cp ios/build/ZEROCHILL.ipa "ios/build/$ASSET"
           TITLE="ZEROCHILL iOS (unsigned IPA) - $STAMP"
-          gh release create "$TAG" "ios/build/ZEROCHILL.ipa#$ASSET" --title "$TITLE" --notes "$NOTES" --latest
+          gh release create "$TAG" "ios/build/$ASSET" --title "$TITLE" --notes "$NOTES" --latest
           # Also refresh the rolling release with a stable download link.
           if ! gh release view ios-latest >/dev/null 2>&1; then
             gh release create ios-latest --title "ZEROCHILL iOS (unsigned IPA) - latest" --notes "$NOTES"
