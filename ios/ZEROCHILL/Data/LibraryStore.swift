@@ -112,6 +112,7 @@ final class LibraryStore: ObservableObject {
         if let first = existing.first {
             context.delete(first)
             save()
+            if list == .favorites { InterestStore.shared.removeLike(item) }
             return false
         }
         let saved = SavedItem(
@@ -131,13 +132,17 @@ final class LibraryStore: ObservableObject {
         )
         context.insert(saved)
         save()
+        if list == .favorites { InterestStore.shared.recordLike(item) }
         return true
     }
 
     func removeSaved(_ saved: SavedItem) {
         guard let context = context else { return }
+        let isFavorite = saved.listRaw == SavedList.favorites.rawValue
+        let item = LibraryStore.item(from: saved)
         context.delete(saved)
         save()
+        if isFavorite { InterestStore.shared.removeLike(item) }
     }
 
     func savedItems(list: SavedList) -> [SavedItem] {
@@ -151,6 +156,7 @@ final class LibraryStore: ObservableObject {
     @discardableResult
     func recordWatch(_ item: MediaItem, position: Double, duration: Double) -> Bool {
         guard let context = context, position.isFinite else { return false }
+        if position > 1.5 { InterestStore.shared.recordWatch(item) }
         let existing = fetch(HistoryItem.self).filter { $0.id == item.id }
         if duration > 0, position >= duration * 0.96 {
             for entry in existing { context.delete(entry) }
@@ -306,6 +312,7 @@ final class LibraryStore: ObservableObject {
         if existing.first != nil {
             for item in existing { context.delete(item) }
             save()
+            InterestStore.shared.removeFollow(creator)
             return false
         }
         let favorite = FavoriteCreator(
@@ -319,6 +326,7 @@ final class LibraryStore: ObservableObject {
         )
         context.insert(favorite)
         save()
+        InterestStore.shared.recordFollow(creator)
         return true
     }
 
@@ -353,6 +361,7 @@ final class LibraryStore: ObservableObject {
     func recordSearch(_ query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2, let context = context else { return }
+        InterestStore.shared.recordSearch(trimmed)
         let id = trimmed.lowercased()
         let existing = fetch(RecentSearch.self).filter { $0.id == id }
         if let entry = existing.first {
@@ -420,6 +429,7 @@ final class LibraryStore: ObservableObject {
         )
         context.insert(record)
         save()
+        InterestStore.shared.recordDownload(item)
         return record
     }
 

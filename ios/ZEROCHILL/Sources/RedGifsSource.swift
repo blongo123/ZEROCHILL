@@ -1,20 +1,94 @@
 import Foundation
 
-/// Sort choices for the RedGifs-only Feed tab.
+/// Sort choices shown on RedGifs for its Trending feed.
 enum RedGifsOrder: String, CaseIterable, Identifiable {
-    case hot = "top7"
-    case fresh = "latest"
-    case top = "top28"
+    case trending = "trending"
+    case topWeek = "top7"
+    case topMonth = "top28"
+    case latest = "latest"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .hot: return "Hot"
-        case .fresh: return "New"
-        case .top: return "Top"
+        case .trending: return "Trending"
+        case .topWeek: return "Top This Week"
+        case .topMonth: return "Top This Month"
+        case .latest: return "Latest"
         }
     }
+
+    var shortTitle: String {
+        switch self {
+        case .trending: return "Trending"
+        case .topWeek: return "This Week"
+        case .topMonth: return "This Month"
+        case .latest: return "Latest"
+        }
+    }
+}
+
+/// One RedGifs creator from search or following results.
+struct RedGifsUser: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let followers: Int?
+    let gifs: Int?
+    let avatarURL: String?
+    let description: String?
+
+    init?(json: [String: Any]) {
+        let rawName = (json["username"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? ""
+        guard !rawName.isEmpty else { return nil }
+        name = rawName
+        id = "redgifs|user|" + rawName.lowercased()
+        followers = (json["followers"] as? NSNumber)?.intValue
+        gifs = (json["gifs"] as? NSNumber)?.intValue
+        avatarURL = (json["profileImageUrl"] as? String) ?? (json["profileImage"] as? String) ?? (json["avatar"] as? String)
+        description = (json["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var creator: CreatorItem {
+        CreatorItem(
+            name: name,
+            handle: name,
+            avatarURL: avatarURL,
+            pageURL: "https://www.redgifs.com/users/" + name,
+            sourceID: "redgifs",
+            sourceName: "RedGifs",
+            mediaCount: gifs
+        )
+    }
+}
+
+/// One RedGifs niche (topic feed).
+struct RedGifsNiche: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let gifs: Int?
+    let subscribers: Int?
+    let thumbnail: String?
+
+    init?(json: [String: Any]) {
+        let rawID = (json["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !rawID.isEmpty else { return nil }
+        id = rawID
+        name = (json["name"] as? String) ?? rawID.replacingOccurrences(of: "-", with: " ").capitalized
+        gifs = (json["gifs"] as? NSNumber)?.intValue
+        subscribers = (json["subscribers"] as? NSNumber)?.intValue
+        thumbnail = (json["thumbnail"] as? String) ?? (json["cover"] as? String)
+    }
+}
+
+/// One page of RedGifs search results: GIFs plus matching creators, niches and tags.
+struct RedGifsSearchResult {
+    var gifs: [[String: Any]]
+    var users: [RedGifsUser]
+    var niches: [RedGifsNiche]
+    var tags: [String]
+    var hasMore: Bool
 }
 
 /// RedGifs adapter. Used by the Feed tab and by saved RedGifs items.
@@ -137,6 +211,7 @@ final class RedGifsSource: SourceAdapter {
         let height = (gif["height"] as? NSNumber)?.doubleValue ?? 0
         let aspect = (width > 0 && height > 0) ? width / height : nil
         let likes = (gif["likes"] as? NSNumber)?.intValue
+        let views = (gif["views"] as? NSNumber)?.intValue
         let published = (gif["createDate"] as? NSNumber)?.doubleValue
         let imageOnly = type == 2 || (type != 1 && (mediaRaw.map { isDirectImageURL($0) } ?? false))
         let page = "https://www.redgifs.com/watch/" + gifID
@@ -154,9 +229,11 @@ final class RedGifsSource: SourceAdapter {
             creatorID: creatorPage,
             durationSeconds: duration,
             aspectRatio: aspect,
+            postText: description.isEmpty ? nil : description,
             publishedAt: published,
             tags: tags,
-            popularity: likes
+            popularity: likes,
+            views: views
         )
     }
 }
@@ -284,14 +361,42 @@ actor RedGifsService {
 
     // MARK: - Feed and search
 
-    func feed(query: String, order: RedGifsOrder, page: Int) async throws -> (gifs: [[String: Any]], hasMore: Bool) {
+    func search(query: String, order: RedGifsOrder, page: Int, tag: String? = nil) async throws -> RedGifsSearchResult {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let safePage = max(1, page)
         var path = "gifs/search?type=g&order=\(order.rawValue)&count=60&page=\(safePage)"
         if !trimmed.isEmpty {
             path += "&search_text=" + trimmed.urlEncoded
         }
+        if let tag = tag?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
+            path += "&tags=" + tag.urlEncoded
+        }
         let object = try await publicJSON(path: path)
+        let dict = object as? [String: Any] ?? [:]
+        let gifs = dict["gifs"] as? [[String: Any]] ?? []
+        let users = (dict["users"] as? [[String: Any]] ?? []).compactMap { RedGifsUser(json: $0) }
+        let niches = (dict["niches"] as? [[String: Any]] ?? []).compactMap { RedGifsNiche(json: $0) }
+        let tags = (dict["tags"] as? [Any] ?? []).compactMap { $0 as? String }
+        let pages = (dict["pages"] as? NSNumber)?.intValue ?? 0
+        let hasMore = pages > 0 ? safePage < pages : gifs.count >= 60
+        return RedGifsSearchResult(gifs: gifs, users: users, niches: niches, tags: tags, hasMore: hasMore && !gifs.isEmpty)
+    }
+
+    func feed(query: String, order: RedGifsOrder, page: Int) async throws -> (gifs: [[String: Any]], hasMore: Bool) {
+        let result = try await search(query: query, order: order, page: page)
+        return (result.gifs, result.hasMore)
+    }
+
+    func niches(page: Int = 1, count: Int = 24) async throws -> [RedGifsNiche] {
+        let safePage = max(1, page)
+        let object = try await publicJSON(path: "niches?count=\(max(1, min(count, 50)))&page=\(safePage)")
+        let dict = object as? [String: Any] ?? [:]
+        return (dict["niches"] as? [[String: Any]] ?? []).compactMap { RedGifsNiche(json: $0) }
+    }
+
+    func nicheGifs(id: String, page: Int) async throws -> (gifs: [[String: Any]], hasMore: Bool) {
+        let safePage = max(1, page)
+        let object = try await publicJSON(path: "niches/\(id.urlEncoded)/gifs?count=60&page=\(safePage)")
         let dict = object as? [String: Any] ?? [:]
         let gifs = dict["gifs"] as? [[String: Any]] ?? []
         let pages = (dict["pages"] as? NSNumber)?.intValue ?? 0
@@ -320,6 +425,11 @@ actor RedGifsService {
     }
 
     // MARK: - Account
+
+    /// True when the RedGifs login cookie can be exchanged for an account token.
+    func hasAccount() async -> Bool {
+        await loggedInToken() != nil
+    }
 
     func me() async throws -> [String: Any] {
         let urlString = apiBase + "/v1/me"

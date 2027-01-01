@@ -44,7 +44,7 @@ enum AppTab: String, CaseIterable, Identifiable {
 /// Root shell with the ZEROCHILL tabs and a floating glass tab bar.
 /// Tab roots stay alive once opened so navigation and scroll state survive tab switches.
 /// On a first launch the welcome page takes the content area; tapping any tab opens
-/// that tab and the welcome page never comes back.
+/// that tab and the welcome page never comes back. After that the app opens on Shows.
 struct MainTabView: View {
     @EnvironmentObject private var theme: AppTheme
     @EnvironmentObject private var settings: AppSettings
@@ -81,8 +81,8 @@ struct MainTabView: View {
             guard !didStart else { return }
             didStart = true
             if settings.didSeeWelcome {
-                visited = [.feed]
-                selected = .feed
+                visited = [.shows]
+                selected = .shows
             }
         }
     }

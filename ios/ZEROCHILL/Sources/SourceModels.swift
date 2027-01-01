@@ -47,6 +47,8 @@ struct MediaItem: Identifiable, Hashable, Codable {
     /// True for audio files. Audio plays through the same AVPlayer path as video.
     var isAudio: Bool?
     var popularity: Int?
+    /// View count when the source reports it (RedGifs). Nil when unknown.
+    var views: Int?
 
     init(
         id: String? = nil,
@@ -68,7 +70,8 @@ struct MediaItem: Identifiable, Hashable, Codable {
         addedAt: Double? = nil,
         tags: [String]? = nil,
         isAudio: Bool? = nil,
-        popularity: Int? = nil
+        popularity: Int? = nil,
+        views: Int? = nil
     ) {
         let key = pageURL ?? mediaURL ?? title
         self.id = id ?? "\(sourceID)|\(key)"
@@ -91,6 +94,7 @@ struct MediaItem: Identifiable, Hashable, Codable {
         self.tags = tags
         self.isAudio = isAudio
         self.popularity = popularity
+        self.views = views
     }
 
     var isPlayable: Bool { kind == .video || mediaURL != nil }
@@ -462,6 +466,8 @@ struct MediaPost: Identifiable, Hashable, Codable {
     var media: [MediaItem]
     var durationSeconds: Double?
     var popularity: Int?
+    var views: Int?
+    var ratingPercent: Int?
 
     init(
         id: String,
@@ -477,7 +483,9 @@ struct MediaPost: Identifiable, Hashable, Codable {
         tags: [String] = [],
         media: [MediaItem] = [],
         durationSeconds: Double? = nil,
-        popularity: Int? = nil
+        popularity: Int? = nil,
+        views: Int? = nil,
+        ratingPercent: Int? = nil
     ) {
         self.id = id
         self.sourceID = sourceID
@@ -493,6 +501,8 @@ struct MediaPost: Identifiable, Hashable, Codable {
         self.media = media
         self.durationSeconds = durationSeconds
         self.popularity = popularity
+        self.views = views
+        self.ratingPercent = ratingPercent
     }
 
     var shortTitle: String {

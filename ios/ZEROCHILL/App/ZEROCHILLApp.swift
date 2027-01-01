@@ -14,6 +14,7 @@ struct ZEROCHILLApp: App {
         let container = ZEROCHILLApp.makeContainer()
         self.container = container
         LibraryStore.shared.configure(container: container)
+        InterestStore.shared.seed(from: LibraryStore.shared)
     }
 
     var body: some Scene {

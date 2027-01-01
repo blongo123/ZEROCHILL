@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import Combine
 
 /// Navigation routes inside the Shows tab.
 enum ShowsRoute: Hashable {
@@ -14,6 +15,7 @@ struct ShowsTab: View {
     @EnvironmentObject private var theme: AppTheme
     @Environment(\.horizontalSizeClass) private var sizeClass
     @StateObject private var store = ShowsStore()
+    @ObservedObject private var library = LibraryStore.shared
 
     private var heroHeight: CGFloat {
         sizeClass == .regular ? 300 : 210
@@ -57,6 +59,7 @@ struct ShowsTab: View {
                             isError: true
                         )
                     } else {
+                        personalizationBanner
                         kindPicker
                         if selectedKind == nil, !continueItems.isEmpty {
                             rail(title: "Continue Watching", subtitle: "Pick up where you left off", items: continueItems)
@@ -100,6 +103,30 @@ struct ShowsTab: View {
             }
         }
         .task { await store.loadIfNeeded() }
+        .onChange(of: library.revision) { _, _ in
+            store.schedulePersonalizationRefresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .zeroChillTabSelected)) { note in
+            if (note.object as? String) == AppTab.shows.rawValue {
+                store.schedulePersonalizationRefresh()
+            }
+        }
+    }
+
+    private var personalizationBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: store.isPersonalized ? "sparkles" : "shuffle")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(theme.palette.accent)
+            Text(store.personalizationNote)
+                .font(theme.font(size: 12, weight: .semibold))
+                .foregroundStyle(theme.palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .glassSurface(14)
     }
 
     private var kindPicker: some View {

@@ -20,7 +20,7 @@ struct WelcomeView: View {
                     .font(theme.font(size: 22, weight: .bold))
                     .foregroundStyle(theme.palette.textPrimary)
                     .multilineTextAlignment(.center)
-                Text("Tap any tab below to start. You will go straight to that tab and this page will not show again.")
+                Text("Tap any tab below to start. Next time you open ZEROCHILL it goes straight to Shows. This page will not show again.")
                     .font(theme.font(size: 15))
                     .foregroundStyle(theme.palette.textSecondary)
                     .multilineTextAlignment(.center)
@@ -28,8 +28,9 @@ struct WelcomeView: View {
                     .padding(.horizontal, 6)
 
                 VStack(alignment: .leading, spacing: 12) {
-                    welcomeRow(icon: "flame.fill", title: "Feed", text: "A vertical RedGifs video feed with search and sorting.")
-                    welcomeRow(icon: "film.fill", title: "R34V", text: "Browse and search Rule34Video with the native player.")
+                    welcomeRow(icon: "tv.fill", title: "Shows", text: "Random picks at first, then made for you as you follow, like and watch.")
+                    welcomeRow(icon: "flame.fill", title: "Feed", text: "RedGifs, with Trending, Top, Latest, niches, search and related videos.")
+                    welcomeRow(icon: "film.fill", title: "R34V", text: "Rule34Video, with videos, categories, artists, tags and search.")
                     welcomeRow(icon: "person.2.crop.square.stack.fill", title: "OnlyFap", text: "Creator shelves, creator search and post pages.")
                     welcomeRow(icon: "magnifyingglass", title: "Spotlight", text: "Search creators and media across the enabled sources.")
                     welcomeRow(icon: "bookmark.fill", title: "Library", text: "Favorites, creators, history, collections and downloads.")
