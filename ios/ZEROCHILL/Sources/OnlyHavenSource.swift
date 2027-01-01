@@ -51,6 +51,7 @@ final class OnlyHavenSource: SourceAdapter {
 
     var postsPerPage: Int { pageSize }
     var pageLoadConcurrency: Int { 4 }
+    var creatorPageLimit: Int { 12 }
 
     // MARK: - Request helpers
 

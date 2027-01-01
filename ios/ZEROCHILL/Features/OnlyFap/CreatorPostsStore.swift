@@ -2,15 +2,19 @@ import Foundation
 import Combine
 
 /// Paged posts for one creator, loaded from every active source the creator
-/// was found on. All source pages are collected once, filtered and sorted as
-/// one list, then split into fixed pages. Sorting (video length, newest,
-/// popular, attachments, ...) and filters therefore continue in the same
-/// order across pages instead of restarting on each page.
+/// was found on. The first page of each source is shown as soon as it arrives
+/// and the remaining pages fill in through a bounded background task. All
+/// loaded posts are filtered and sorted as one list, then split into fixed
+/// pages. Sorting (video length, newest, popular, attachments, ...) and
+/// filters therefore continue in the same order across pages instead of
+/// restarting on each page.
 @MainActor
 final class CreatorPostsStore: ObservableObject {
     static let pageSize = 50
-    private static let maxPagesPerSource = 200
     private static let maxDurationProbes = 80
+    private static let resolveBudget: TimeInterval = 6
+    private static let firstPageBudget: TimeInterval = 18
+    private static let fillBudget: TimeInterval = 40
 
     @Published private(set) var posts: [MediaPost] = []
     @Published private(set) var isLoading = false
@@ -32,9 +36,11 @@ final class CreatorPostsStore: ObservableObject {
     private var didResolveSources = false
     private var didFetchTagOptions = false
     private var generation = 0
+    private var fillEpoch = 0
     private var seenPostIDs = Set<String>()
     private var matchedPosts: [MediaPost] = []
     private var pools: [String: SourcePool] = [:]
+    private var fillTasks: [String: Task<Void, Never>] = [:]
     private var optionTagNames: [String: String] = [:]
     private var states: [SourceState] = []
 
@@ -60,6 +66,17 @@ final class CreatorPostsStore: ObservableObject {
         let hasMore: Bool
         let total: Int?
         let error: String?
+    }
+
+    private struct FirstPageResult: Sendable {
+        let key: String
+        let page: PoolPage?
+    }
+
+    private struct ResolvedMatch: Sendable {
+        let index: Int
+        let item: CreatorItem?
+        let timedOut: Bool
     }
 
     init(creator: CreatorItem, registry: SourceRegistry = .shared) {
@@ -96,7 +113,7 @@ final class CreatorPostsStore: ObservableObject {
     }
 
     func loadIfNeeded() async {
-        guard !hasLoaded else { return }
+        guard !hasLoaded, !isLoading else { return }
         await fetch(request: currentRequest)
     }
 
@@ -121,11 +138,12 @@ final class CreatorPostsStore: ObservableObject {
 
     /// Shows another page of the already sorted list. The order never restarts.
     func goTo(page number: Int) async {
-        guard hasLoaded, !isLoading else { return }
+        guard hasLoaded else { return }
         recompute(page: number)
     }
 
     func reload() async {
+        cancelFills()
         hasLoaded = false
         didResolveSources = false
         pools = [:]
@@ -148,10 +166,12 @@ final class CreatorPostsStore: ObservableObject {
         let rebuilt = buildStates()
         guard rebuilt.map({ $0.adapter.id }) != states.map({ $0.adapter.id }) else { return }
         generation += 1
+        cancelFills()
         states = rebuilt
         hasLoaded = false
         didResolveSources = false
         didFetchTagOptions = false
+        pools = [:]
         posts = []
         matchedPosts = []
         total = nil
@@ -193,6 +213,19 @@ final class CreatorPostsStore: ObservableObject {
         return states.filter { pools[CreatorPostsStore.poolKey(adapter: $0.adapter, tag: tag)] == nil }
     }
 
+    private func missingItems(for request: PostRequest) -> [(state: SourceState, key: String, serverTag: String?)] {
+        let tag = CreatorPostsStore.wantedTag(request)
+        var missing: [(state: SourceState, key: String, serverTag: String?)] = []
+        for state in states {
+            let key = CreatorPostsStore.poolKey(adapter: state.adapter, tag: tag)
+            if pools[key] == nil {
+                let serverTag: String? = (state.adapter.handlesTagFilterServerSide && !tag.isEmpty) ? tag : nil
+                missing.append((state, key, serverTag))
+            }
+        }
+        return missing
+    }
+
     private func statesErrorMessage() -> String {
         if creator.sourceVariants.isEmpty {
             return "The source for this creator is not available."
@@ -200,20 +233,59 @@ final class CreatorPostsStore: ObservableObject {
         return "All sources for this creator are turned off. Turn one on in Sources."
     }
 
+    private func cancelFills() {
+        fillEpoch += 1
+        for task in fillTasks.values {
+            task.cancel()
+        }
+        fillTasks = [:]
+    }
+
     private func fetch(request: PostRequest) async {
         generation += 1
         let started = generation
         isLoading = true
         errorMessage = nil
+        defer { if generation == started { isLoading = false } }
+
+        // Start the lookup of the same creator on the other sources now. It runs
+        // beside the first page of the sources that are already known and has
+        // its own time limit, so a slow or blocked source cannot hold the page.
+        var resolutionTask: Task<[SourceState], Never>?
         if !didResolveSources {
             didResolveSources = true
-            let resolved = await resolveStates(from: states)
-            guard generation == started, !Task.isCancelled else {
-                didResolveSources = false
+            let baseStates = states
+            resolutionTask = Task { [weak self] in
+                guard let self = self else { return baseStates }
+                return await self.resolveStates(from: baseStates, budget: CreatorPostsStore.resolveBudget)
+            }
+        }
+
+        let tag = CreatorPostsStore.wantedTag(request)
+
+        // Phase 1: first page of every source already known for this creator.
+        let knownMissing = missingItems(for: request)
+        if !knownMissing.isEmpty {
+            await loadFirstPages(knownMissing, request: request, started: started)
+        }
+
+        // Phase 2: add the sources found by the bounded lookup and load their
+        // first page too. Posts from phase 1 are already visible at this point.
+        if let resolutionTask = resolutionTask {
+            if Task.isCancelled || generation != started {
+                resolutionTask.cancel()
                 return
             }
+            let resolved = await resolutionTask.value
+            guard generation == started, !Task.isCancelled else { return }
             states = resolved
+            let newMissing = missingItems(for: request)
+            if !newMissing.isEmpty {
+                await loadFirstPages(newMissing, request: request, started: started)
+            }
         }
+        guard generation == started, !Task.isCancelled else { return }
+
         guard !states.isEmpty else {
             errorMessage = statesErrorMessage()
             posts = []
@@ -225,51 +297,16 @@ final class CreatorPostsStore: ObservableObject {
             hasLoaded = true
             return
         }
-        defer { if generation == started { isLoading = false } }
-
-        let jobs = states
-        let tag = CreatorPostsStore.wantedTag(request)
-        var missing: [(state: SourceState, key: String, serverTag: String?)] = []
-        for state in jobs {
-            let key = CreatorPostsStore.poolKey(adapter: state.adapter, tag: tag)
-            if pools[key] == nil {
-                let serverTag: String? = (state.adapter.handlesTagFilterServerSide && !tag.isEmpty) ? tag : nil
-                missing.append((state, key, serverTag))
-            }
-        }
-
-        if !missing.isEmpty {
-            var results: [PoolResult] = []
-            await withTaskGroup(of: PoolResult.self) { group in
-                for item in missing {
-                    let adapter = item.state.adapter
-                    let creator = item.state.creator
-                    let key = item.key
-                    let serverTag = item.serverTag
-                    group.addTask {
-                        await CreatorPostsStore.loadPool(
-                            adapter: adapter,
-                            creator: creator,
-                            key: key,
-                            serverTag: serverTag
-                        )
-                    }
-                }
-                for await result in group { results.append(result) }
-            }
-            guard generation == started, !Task.isCancelled else { return }
-            for result in results {
-                pools[result.key] = SourcePool(posts: result.posts, error: result.error)
-            }
-        }
 
         rebuildStats()
         recompute(page: request.page)
-
-        let activePools = jobs.compactMap { pools[CreatorPostsStore.poolKey(adapter: $0.adapter, tag: tag)] }
-        let errors = activePools.compactMap { $0.error }
-        if matchedPosts.isEmpty, errors.count >= jobs.count, let last = errors.last {
-            errorMessage = last
+        if matchedPosts.isEmpty {
+            let errors = states.compactMap {
+                pools[CreatorPostsStore.poolKey(adapter: $0.adapter, tag: tag)]?.error
+            }
+            if errors.count >= states.count, let last = errors.last {
+                errorMessage = last
+            }
         }
         hasLoaded = true
 
@@ -277,30 +314,165 @@ final class CreatorPostsStore: ObservableObject {
         if !didFetchTagOptions, request.page == 1, request.normalizedQuery.isEmpty {
             didFetchTagOptions = true
             var names: [String: String] = [:]
-            for state in jobs {
+            for state in states {
+                if Task.isCancelled || generation != started { break }
                 guard let options = try? await state.adapter.creatorTagOptions(creator: state.creator) else { continue }
-                guard generation == started else { return }
                 for option in options {
                     let key = PostText.tagKey(option)
                     guard !key.isEmpty, names[key] == nil else { continue }
                     names[key] = option
                 }
             }
-            guard generation == started else { return }
-            for (key, name) in names where optionTagNames[key] == nil {
-                optionTagNames[key] = name
-            }
-            for (key, name) in optionTagNames {
-                if tagNames[key] == nil { tagNames[key] = name }
-                if tagCounts[key] == nil { tagCounts[key] = 0 }
+            if generation == started {
+                for (key, name) in names where optionTagNames[key] == nil {
+                    optionTagNames[key] = name
+                }
+                for (key, name) in optionTagNames {
+                    if tagNames[key] == nil { tagNames[key] = name }
+                    if tagCounts[key] == nil { tagCounts[key] = 0 }
+                }
             }
         }
     }
 
+    /// Loads page 1 of the given sources as they arrive. Each source updates
+    /// the list at once; a source that does not answer before the deadline is
+    /// marked with an error instead of keeping the page loading forever.
+    private func loadFirstPages(
+        _ items: [(state: SourceState, key: String, serverTag: String?)],
+        request: PostRequest,
+        started: Int
+    ) async {
+        guard !items.isEmpty else { return }
+        var received = Set<String>()
+        await withTaskGroup(of: FirstPageResult.self) { group in
+            for item in items {
+                let adapter = item.state.adapter
+                let creator = item.state.creator
+                let key = item.key
+                let serverTag = item.serverTag
+                group.addTask {
+                    let pages = await CreatorPostsStore.fetchPoolPages(
+                        adapter: adapter,
+                        creator: creator,
+                        tag: serverTag,
+                        pages: [1]
+                    )
+                    let page = pages.first ?? PoolPage(page: 1, posts: [], hasMore: false, total: nil, error: nil)
+                    return FirstPageResult(key: key, page: page)
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(CreatorPostsStore.firstPageBudget * 1_000_000_000))
+                return FirstPageResult(key: "", page: nil)
+            }
+            var remaining = items.count
+            for await result in group {
+                if Task.isCancelled || generation != started {
+                    group.cancelAll()
+                    break
+                }
+                if result.key.isEmpty {
+                    group.cancelAll()
+                    break
+                }
+                remaining -= 1
+                received.insert(result.key)
+                if let page = result.page {
+                    acceptFirstPage(key: result.key, page: page, request: request)
+                }
+                if remaining == 0 {
+                    group.cancelAll()
+                    break
+                }
+            }
+        }
+        guard generation == started, !Task.isCancelled else { return }
+        for item in items where !received.contains(item.key) {
+            pools[item.key] = SourcePool(
+                posts: [],
+                error: "\(item.state.adapter.displayName): The source did not answer in time."
+            )
+        }
+    }
+
+    private func acceptFirstPage(key: String, page: PoolPage, request: PostRequest) {
+        if let error = page.error {
+            pools[key] = SourcePool(posts: [], error: error)
+            return
+        }
+        pools[key] = SourcePool(posts: page.posts, error: nil)
+        hasLoaded = true
+        errorMessage = nil
+        rebuildStats()
+        recompute(page: request.page)
+
+        let tag = CreatorPostsStore.wantedTag(request)
+        guard let state = states.first(where: {
+            CreatorPostsStore.poolKey(adapter: $0.adapter, tag: tag) == key
+        }) else { return }
+        let adapter = state.adapter
+        let perPage = max(1, adapter.postsPerPage)
+        let limit = max(1, adapter.creatorPageLimit)
+        var pageCount = 1
+        if let total = page.total, total > 0 {
+            pageCount = min(limit, max(1, Int(ceil(Double(total) / Double(perPage)))))
+        } else if page.hasMore, !page.posts.isEmpty {
+            pageCount = limit
+        }
+        guard !page.posts.isEmpty || page.hasMore else { return }
+        let serverTag: String? = (adapter.handlesTagFilterServerSide && !tag.isEmpty) ? tag : nil
+        startFill(
+            key: key,
+            adapter: adapter,
+            creator: state.creator,
+            serverTag: serverTag,
+            initialPosts: page.posts,
+            pageCount: pageCount
+        )
+    }
+
+    /// Starts the bounded background load for the remaining pages and the
+    /// light detail enrichment (tags, popularity, video length).
+    private func startFill(
+        key: String,
+        adapter: SourceAdapter,
+        creator: CreatorItem,
+        serverTag: String?,
+        initialPosts: [MediaPost],
+        pageCount: Int
+    ) {
+        guard fillTasks[key] == nil else { return }
+        let epoch = fillEpoch
+        fillTasks[key] = Task { [weak self] in
+            let result = await CreatorPostsStore.loadPoolRemainder(
+                adapter: adapter,
+                creator: creator,
+                key: key,
+                serverTag: serverTag,
+                initialPosts: initialPosts,
+                pageCount: pageCount,
+                budget: CreatorPostsStore.fillBudget
+            )
+            guard !Task.isCancelled, let self = self else { return }
+            self.finishFill(result: result, epoch: epoch)
+        }
+    }
+
+    private func finishFill(result: PoolResult, epoch: Int) {
+        guard epoch == fillEpoch else { return }
+        fillTasks[result.key] = nil
+        let existing = pools[result.key]
+        pools[result.key] = SourcePool(posts: result.posts, error: existing?.error ?? result.error)
+        rebuildStats()
+        recompute(page: page)
+    }
+
     /// Finds the same creator on every other active source, so a creator page
     /// loads posts from Pawchive, OnlyHaven, LeakGallery and CoomerFans instead
-    /// of only the source the creator was opened from.
-    private func resolveStates(from existing: [SourceState]) async -> [SourceState] {
+    /// of only the source the creator was opened from. The search stops after
+    /// `budget` seconds and keeps whatever matches arrived before that.
+    private func resolveStates(from existing: [SourceState], budget: TimeInterval) async -> [SourceState] {
         var result = existing
         var queries: [String] = []
         let rawQueries: [String?] = [creator.handle, creator.name]
@@ -331,31 +503,47 @@ final class CreatorPostsStore: ObservableObject {
         }
         guard !adapters.isEmpty else { return result }
 
-        let found: [(Int, CreatorItem)] = await withTaskGroup(of: (Int, CreatorItem?).self) { group in
+        var collected: [(Int, CreatorItem)] = []
+        await withTaskGroup(of: ResolvedMatch.self) { group in
             for (index, adapter) in adapters.enumerated() {
                 let searchQueries = queries
+                let wanted = candidates
                 group.addTask {
                     for query in searchQueries {
                         if Task.isCancelled { break }
                         guard let page = try? await adapter.searchCreators(query: query, page: 1) else { continue }
                         for item in page.items {
                             let keys = CreatorItem.matchingKeys(for: item)
-                            if !keys.isDisjoint(with: candidates) {
-                                return (index, item)
+                            if !keys.isDisjoint(with: wanted) {
+                                return ResolvedMatch(index: index, item: item, timedOut: false)
                             }
                         }
                     }
-                    return (index, nil)
+                    return ResolvedMatch(index: index, item: nil, timedOut: false)
                 }
             }
-            var collected: [(Int, CreatorItem)] = []
-            for await (index, item) in group {
-                if let item = item { collected.append((index, item)) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(budget * 1_000_000_000))
+                return ResolvedMatch(index: -1, item: nil, timedOut: true)
             }
-            return collected
+            var remaining = adapters.count
+            for await match in group {
+                if match.timedOut {
+                    group.cancelAll()
+                    break
+                }
+                remaining -= 1
+                if let item = match.item {
+                    collected.append((match.index, item))
+                }
+                if remaining == 0 {
+                    group.cancelAll()
+                    break
+                }
+            }
         }
         guard !Task.isCancelled else { return result }
-        for (index, item) in found.sorted(by: { $0.0 < $1.0 }) {
+        for (index, item) in collected.sorted(by: { $0.0 < $1.0 }) {
             guard adapters.indices.contains(index) else { continue }
             let adapter = adapters[index]
             guard !result.contains(where: { $0.adapter.id == adapter.id }) else { continue }
@@ -364,86 +552,56 @@ final class CreatorPostsStore: ObservableObject {
         return result
     }
 
-    /// Fetches every page of one source for the pool. Pages run in small
-    /// batches when the source allows it; the result is always in page order.
-    private nonisolated static func loadPool(
+    /// Fetches the remaining pages of one source, then enriches its posts.
+    /// Pages run in small batches when the source allows it; the result is in
+    /// page order and is kept, with the pages fetched so far, if time runs out.
+    private nonisolated static func loadPoolRemainder(
         adapter: SourceAdapter,
         creator: CreatorItem,
         key: String,
-        serverTag: String?
+        serverTag: String?,
+        initialPosts: [MediaPost],
+        pageCount: Int,
+        budget: TimeInterval
     ) async -> PoolResult {
-        let perPage = max(1, adapter.postsPerPage)
-        let batch = max(1, adapter.pageLoadConcurrency)
-        var collected: [MediaPost] = []
-        var seen = Set<String>()
+        var collected = initialPosts
+        var seen = Set(initialPosts.map { $0.id })
         var errorMessage: String?
-
-        func add(_ posts: [MediaPost]) {
-            for post in posts where seen.insert(post.id).inserted {
-                collected.append(post)
-            }
-        }
-
-        let firstBatch = await fetchPoolPages(adapter: adapter, creator: creator, tag: serverTag, pages: [1])
-        guard let first = firstBatch.first else {
-            return PoolResult(key: key, posts: [], error: nil)
-        }
-        if let error = first.error {
-            return PoolResult(key: key, posts: [], error: error)
-        }
-        add(first.posts)
-
-        if let total = first.total, total > 0 {
-            // The source told us how many posts exist: fetch the remaining pages.
-            let pageCount = min(maxPagesPerSource, max(1, Int(ceil(Double(total) / Double(perPage)))))
-            var next = 2
-            while next <= pageCount {
-                if Task.isCancelled { break }
-                let end = min(next + batch - 1, pageCount)
-                let pages = Array(next...end)
-                let fetched = await fetchPoolPages(adapter: adapter, creator: creator, tag: serverTag, pages: pages)
-                var failed = false
-                var gotAny = false
-                for entry in fetched {
-                    if let error = entry.error {
-                        errorMessage = error
-                        failed = true
-                    }
-                    if !entry.posts.isEmpty { gotAny = true }
-                    add(entry.posts)
+        let batch = max(1, adapter.pageLoadConcurrency)
+        let deadline = Date().addingTimeInterval(budget)
+        var next = 2
+        while next <= pageCount {
+            if Task.isCancelled || Date() > deadline { break }
+            let end = min(next + batch - 1, pageCount)
+            let pages = Array(next...end)
+            let fetched = await fetchPoolPages(adapter: adapter, creator: creator, tag: serverTag, pages: pages)
+            var failed = false
+            var stop = false
+            for entry in fetched {
+                if Task.isCancelled {
+                    return PoolResult(key: key, posts: collected, error: errorMessage)
                 }
-                if failed || !gotAny { break }
-                next = end + 1
-            }
-        } else if first.hasMore, !first.posts.isEmpty {
-            // No total: fetch waves of pages until a page reports the end.
-            var next = 2
-            while next <= maxPagesPerSource {
-                if Task.isCancelled { break }
-                let end = min(next + batch - 1, maxPagesPerSource)
-                let pages = Array(next...end)
-                let fetched = await fetchPoolPages(adapter: adapter, creator: creator, tag: serverTag, pages: pages)
-                var stop = false
-                var failed = false
-                for entry in fetched {
-                    if let error = entry.error {
-                        errorMessage = error
-                        failed = true
-                    }
-                    add(entry.posts)
-                    if !entry.hasMore || entry.posts.isEmpty { stop = true }
+                if let error = entry.error {
+                    errorMessage = error
+                    failed = true
                 }
-                if stop || failed { break }
-                next = end + 1
+                for post in entry.posts where seen.insert(post.id).inserted {
+                    collected.append(post)
+                }
+                if !entry.hasMore || entry.posts.isEmpty { stop = true }
             }
+            if failed || stop { break }
+            next = end + 1
         }
         if Task.isCancelled {
-            return PoolResult(key: key, posts: [], error: nil)
+            return PoolResult(key: key, posts: collected, error: errorMessage)
         }
         var enriched = await adapter.enrichPosts(collected)
-        enriched = await enrichDurations(posts: enriched, adapter: adapter)
+        if !Task.isCancelled {
+            enriched = await enrichDurations(posts: enriched, adapter: adapter)
+        }
         if Task.isCancelled {
-            return PoolResult(key: key, posts: [], error: nil)
+            return PoolResult(key: key, posts: collected, error: errorMessage)
         }
         return PoolResult(key: key, posts: enriched, error: errorMessage)
     }

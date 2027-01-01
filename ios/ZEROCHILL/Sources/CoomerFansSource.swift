@@ -47,6 +47,8 @@ final class CoomerFansSource: SourceAdapter {
     }
 
     var postsPerPage: Int { resultPageSize }
+    // Each page reads every post page for its media, so keep the profile short.
+    var creatorPageLimit: Int { 2 }
 
     // MARK: - Request helpers
 

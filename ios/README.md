@@ -138,14 +138,18 @@ archive in Xcode with your team and install over the cable. The profile lasts on
   list layout, "Showing X–Y of Z" line and a numbered pager (`‹ 1 2 3 … N › »`). When a creator
   page opens, the app looks up the same creator on every other active source (by handle and
   name), so posts load from Pawchive, OnlyHaven, LeakGallery and CoomerFans and not only from
-  the source where the creator was opened. All source pages (up to 200 per source) are
-  collected once, copies of the same post from different sources become one post (the copy
-  with more data wins and missing length, popularity and tags are copied from the other),
-  then the list is filtered and sorted as one list. The sorted list is split into fixed pages
-  of 50 posts, so sorting by video length, most recent, oldest, import date, popular or
-  attachments continues in order across all pages (longest first on page 1, then the next
-  longest on page 2, and so on). The same applies to every media type. Tag counts, type,
-  length, search and tags all use the full list, not only the page on screen.
+  the source where the creator was opened. The first page of each source is shown as soon
+  as it arrives, and the lookup of the other sources stops after 6 seconds. A source whose
+  first page does not answer within 18 seconds shows an error instead of an endless spinner.
+  The remaining pages load in the background (up to 12 pages for OnlyHaven, 6 for Pawchive,
+  8 for LeakGallery, 2 for CoomerFans and 10 for other sources), and the list is updated as
+  they arrive. Copies of the same post from different sources become one post (the copy with
+  more data wins and missing length, popularity and tags are copied from the other), then the
+  list is filtered and sorted as one list. The sorted list is split into fixed pages of 50
+  posts, so sorting by video length, most recent, oldest, import date, popular or attachments
+  continues in order across all loaded pages (longest first on page 1, then the next longest
+  on page 2, and so on). The same applies to every media type. Tag counts, type, length,
+  search and tags all use the full loaded list, not only the page on screen.
 - **Length, popularity and tags from every source**: OnlyHaven and LeakGallery report video
   length in their API. For Pawchive and any other video without a length, the app reads the
   length from the video stream header with AVFoundation (HTTP range requests, no download) and
@@ -201,10 +205,10 @@ archive in Xcode with your team and install over the cable. The profile lasts on
   once and then cached for 5 minutes in memory and on disk. Pawchive's API gives no thumbnail
   for video or audio files, so those cards show a title card in the grid (the post page still
   plays them).
-- Creator pages and tag pages load all source pages before showing the merged list. Opening
-  a creator with a long history can take several seconds (up to 200 pages per source; 50
-  posts per Pawchive/OnlyHaven page, 40 per LeakGallery page, 30 per CoomerFans page).
-  Pawchive and OnlyHaven ignore tag parameters on creator posts, so tags, search, type,
+- Creator and tag pages load a limited number of pages per source (OnlyHaven 12, Pawchive 6,
+  LeakGallery 8, CoomerFans 2, other 10), so a creator with a long history does not load every
+  post. The first page shows at once; more pages and light detail enrichment join the list in
+  the background. Pawchive and OnlyHaven ignore tag parameters on creator posts, so tags, search, type,
   length and sorting are applied by the app over the loaded posts. LeakGallery tags come from
   its own tag API; a tag LeakGallery does not know shows no LeakGallery posts. Video length
   for Pawchive and other sources without it comes from reading the stream header; when the

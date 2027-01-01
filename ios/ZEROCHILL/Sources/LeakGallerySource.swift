@@ -112,6 +112,7 @@ final class LeakGallerySource: SourceAdapter {
     var postsPerPage: Int { pageSize }
     var handlesTagFilterServerSide: Bool { true }
     var pageLoadConcurrency: Int { 2 }
+    var creatorPageLimit: Int { 8 }
 
     // MARK: - Request helpers
 
@@ -483,8 +484,9 @@ final class LeakGallerySource: SourceAdapter {
         var details: [String: LeakGalleryMediaDetail] = [:]
         var cursor = 0
         let batchSize = 6
+        let deadline = Date().addingTimeInterval(15)
         while cursor < slice.count {
-            if Task.isCancelled { break }
+            if Task.isCancelled || Date() > deadline { break }
             let batch = Array(slice[cursor..<min(cursor + batchSize, slice.count)])
             cursor += batch.count
             await withTaskGroup(of: (String, LeakGalleryMediaDetail?).self) { group in

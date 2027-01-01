@@ -7,7 +7,6 @@ import Combine
 @MainActor
 final class TagPostsStore: ObservableObject {
     static let pageSize = 50
-    private static let maxPagesPerSource = 200
 
     @Published private(set) var posts: [MediaPost] = []
     @Published private(set) var isLoading = false
@@ -92,7 +91,7 @@ final class TagPostsStore: ObservableObject {
             var collected: [MediaPost] = []
             var seen = Set<String>()
             var number = 1
-            while number <= TagPostsStore.maxPagesPerSource {
+            while number <= max(1, adapter.creatorPageLimit) {
                 if Task.isCancelled { return }
                 let result: MediaPostPage
                 if let creator = creator {
