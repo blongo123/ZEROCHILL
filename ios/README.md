@@ -161,13 +161,17 @@ archive in Xcode with your team and install over the cable. The profile lasts on
   from its catalog because its post API has no per-post counts. Tags come from Pawchive post
   tags, OnlyHaven tags, CoomerFans tag links and hashtags, and LeakGallery per-post tag lists
   plus hashtags.
-- **Post page and tags**: tapping a post opens its post page with Previous / Next, media pager
-  (images load inline; videos and audio show a poster with a play button and never autoplay),
-  transport bar, date + aspect ratio + attachment count, Bookmark, creator line, linkable
-  caption, tag chips and "Open on {source}". Tapping a link opens an in-app browser (X, back,
-  forward, reload) without leaving ZEROCHILL; tapping a hashtag or tag chip opens that tag's
-  paged posts. Thumbnails send per-source Referer / User-Agent headers with a retry without
-  Referer, and posts with no source thumbnail show a text card instead of a broken tile.
+- **Post page and tags**: tapping a post opens its post page with Previous / Next, creator line
+  with source badge, date and Bookmark, media pager (images load inline; videos and audio show
+  a poster with a play button and never autoplay), transport bar and linkable caption directly
+  under the image or video. Text-only posts show just their plain text, with no "Text post" box
+  and no repeated title. OnlyHaven posts fetch the full caption from the post detail API when
+  opened, because listing captions are cut short. There is no "Open on {source}" button.
+  Tapping a link opens an in-app browser (X, back, forward, reload) without leaving ZEROCHILL;
+  tapping a hashtag or tag chip opens that tag's paged posts. Date, aspect ratio, attachment
+  count, video length and popularity appear as small pills, then tag chips. Thumbnails send
+  per-source Referer / User-Agent headers with a retry without Referer, and posts with no source
+  thumbnail show a text card instead of a broken tile.
 - **Shows**: Continue Watching rail from history, featured hero, rails per source and listing
   kind, creator category shelves, detail page with Play/Resume, Save, description and related items.
 - **Spotlight**: one search across all enabled sources in parallel (creators and media),

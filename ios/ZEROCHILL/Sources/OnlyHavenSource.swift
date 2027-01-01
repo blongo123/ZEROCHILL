@@ -246,6 +246,47 @@ final class OnlyHavenSource: SourceAdapter {
         return MediaPostPage(posts: sorted, hasMore: hasMore && !sorted.isEmpty, total: total)
     }
 
+    /// Reads the full post from the OnlyHaven detail API. Listing captions are
+    /// cut short by the API, so opening a post fetches its full text here.
+    func postDetail(for post: MediaPost) async throws -> MediaPost {
+        try ensureEnabled()
+        guard let ids = postDetailIDs(for: post) else { return post }
+        let route = "api/v1/\(ids.service)/user/\(ids.user)/post/\(ids.postID)?include=linked,revisions"
+        guard let target = endpoint(route) else { return post }
+        guard let result = try? await client.fetch(target, headers: requestHeaders, timeout: timeout, retries: config.retryCount) else {
+            return post
+        }
+        guard let root = try? JSONSerialization.jsonObject(with: result.data, options: [.fragmentsAllowed]) else { return post }
+        let object = root as? [String: Any] ?? [:]
+        let detail = (object["post"] as? [String: Any]) ?? object
+        var row = detail
+        if row["service"] == nil { row["service"] = ids.service }
+        if row["id"] == nil { row["id"] = ids.postID }
+        guard var updated = makePost(from: row, fallbackCreatorName: post.creator, fallbackCreatorPage: post.creatorID) else {
+            return post
+        }
+        guard updated.id == post.id else { return post }
+        if updated.media.isEmpty { updated.media = post.media }
+        if updated.text.isEmpty { updated.text = post.text }
+        if updated.popularity == nil { updated.popularity = post.popularity }
+        if (updated.durationSeconds ?? 0) <= 0 { updated.durationSeconds = post.durationSeconds }
+        if updated.publishedAt == nil { updated.publishedAt = post.publishedAt }
+        if updated.addedAt == nil { updated.addedAt = post.addedAt }
+        if updated.pageURL == nil { updated.pageURL = post.pageURL }
+        updated.tags = PostText.normalizedTags(post.tags + updated.tags + PostText.hashtags(in: updated.title + " " + updated.text))
+        return updated
+    }
+
+    private func postDetailIDs(for post: MediaPost) -> (service: String, user: String, postID: String)? {
+        guard let raw = post.pageURL, let url = URL(string: raw) else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        guard let creator = parts.firstIndex(of: "creators"), creator + 2 < parts.count,
+              let marker = parts.firstIndex(of: "post"), marker + 1 < parts.count else {
+            return nil
+        }
+        return (parts[creator + 1], parts[creator + 2], parts[marker + 1])
+    }
+
     func searchPosts(query: String, page: Int, request: PostRequest) async throws -> MediaPostPage {
         try ensureEnabled()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -56,13 +56,12 @@ struct PostDetailView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Color.clear.frame(height: 1).id("postTop")
                     prevNextBar(proxy: proxy)
+                    infoBar
                     mediaSection
                     if currentPost.media.count > 1 { mediaSelector }
-                    infoBar
-                    titleAndText
+                    postTextSection
                     metaRow
                     if !currentPost.allTags.isEmpty { tagSection }
-                    openSourceButton
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
@@ -158,9 +157,7 @@ struct PostDetailView: View {
     // MARK: - Media
 
     @ViewBuilder private var mediaSection: some View {
-        if currentPost.media.isEmpty {
-            textOnlyCard
-        } else {
+        if !currentPost.media.isEmpty {
             ZStack(alignment: .bottomTrailing) {
                 TabView(selection: $mediaIndex) {
                     ForEach(Array(currentPost.media.enumerated()), id: \.element.id) { index, item in
@@ -241,35 +238,6 @@ struct PostDetailView: View {
         }
     }
 
-    private var textOnlyCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "text.alignleft")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(theme.palette.accent)
-                Text("Text post")
-                    .font(theme.font(size: 11, weight: .heavy))
-                    .tracking(0.6)
-                    .foregroundStyle(theme.palette.textSecondary)
-            }
-            if currentPost.text.isEmpty {
-                Text(currentPost.shortTitle)
-                    .font(theme.font(size: 15, weight: .semibold))
-                    .foregroundStyle(theme.palette.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                LinkablePostText(
-                    text: currentPost.text,
-                    onOpenURL: { url in browserTarget = BrowserTarget(url: url) },
-                    onTag: { tag in openTag(tag) }
-                )
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassSurface(16)
-    }
-
     // MARK: - Info
 
     private var infoBar: some View {
@@ -327,26 +295,56 @@ struct PostDetailView: View {
         .glassSurface(16)
     }
 
-    @ViewBuilder private var titleAndText: some View {
-        if !currentPost.media.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
+    private var trimmedPostText: String {
+        currentPost.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Title worth showing above a caption. A title that only repeats the start
+    /// of the caption is skipped, so the first lines do not appear twice.
+    private var postHeading: String? {
+        let title = currentPost.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+        let text = trimmedPostText
+        guard !text.isEmpty else { return title }
+        if title == text { return nil }
+        let firstLine = text.split(whereSeparator: { $0.isNewline }).first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? text
+        let plain = title.hasSuffix("…") ? String(title.dropLast()) : title
+        if firstLine == title || firstLine == plain || text.hasPrefix(plain) { return nil }
+        return title
+    }
+
+    /// Plain post text. Posts with media show their text right under the image
+    /// or video; text-only posts are just the text, full length, like OnlyHaven.
+    @ViewBuilder private var postTextSection: some View {
+        if currentPost.media.isEmpty {
+            if !trimmedPostText.isEmpty {
+                LinkablePostText(
+                    text: trimmedPostText,
+                    onOpenURL: { url in browserTarget = BrowserTarget(url: url) },
+                    onTag: { tag in openTag(tag) }
+                )
+            } else if !currentPost.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(currentPost.shortTitle)
-                    .font(theme.font(size: 18, weight: .bold))
+                    .font(theme.font(size: 15))
                     .foregroundStyle(theme.palette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
-                if !currentPost.text.isEmpty {
+            }
+        } else if postHeading != nil || !trimmedPostText.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                if let heading = postHeading {
+                    Text(heading)
+                        .font(theme.font(size: 17, weight: .bold))
+                        .foregroundStyle(theme.palette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !trimmedPostText.isEmpty {
                     LinkablePostText(
-                        text: currentPost.text,
+                        text: trimmedPostText,
                         onOpenURL: { url in browserTarget = BrowserTarget(url: url) },
                         onTag: { tag in openTag(tag) }
                     )
                 }
             }
-        } else if !currentPost.title.isEmpty, currentPost.title != currentPost.text {
-            Text(currentPost.shortTitle)
-                .font(theme.font(size: 18, weight: .bold))
-                .foregroundStyle(theme.palette.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -418,34 +416,6 @@ struct PostDetailView: View {
                     .accessibilityLabel("Posts tagged \(tag)")
                 }
             }
-        }
-    }
-
-    @ViewBuilder private var openSourceButton: some View {
-        if let raw = currentPost.pageURL, let url = URL(string: raw) {
-            Button {
-                theme.tapFeedback()
-                browserTarget = BrowserTarget(url: url)
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "safari")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text("Open on \(currentPost.sourceName)")
-                        .font(theme.font(size: 14, weight: .bold))
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(theme.palette.textMuted)
-                }
-                .foregroundStyle(theme.palette.textPrimary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .glassSurface(14, interactive: true)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open on \(currentPost.sourceName) in the in-app browser")
         }
     }
 
