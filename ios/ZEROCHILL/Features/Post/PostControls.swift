@@ -18,6 +18,7 @@ struct LinkablePostText: View {
             .tint(theme.palette.accent)
             .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
             .environment(\.openURL, OpenURLAction { url in
                 if url.scheme == "zerochill-tag" {
                     let components = URLComponents(url: url, resolvingAgainstBaseURL: false)

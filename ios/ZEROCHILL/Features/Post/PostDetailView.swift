@@ -328,6 +328,7 @@ struct PostDetailView: View {
                     .font(theme.font(size: 15))
                     .foregroundStyle(theme.palette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
         } else if postHeading != nil || !trimmedPostText.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
@@ -336,6 +337,7 @@ struct PostDetailView: View {
                         .font(theme.font(size: 17, weight: .bold))
                         .foregroundStyle(theme.palette.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                 }
                 if !trimmedPostText.isEmpty {
                     LinkablePostText(
