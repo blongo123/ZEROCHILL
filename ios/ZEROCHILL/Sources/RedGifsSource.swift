@@ -244,12 +244,21 @@ actor RedGifsService {
 
     /// JSON with the anonymous token (or the account token when signed in).
     private func publicJSON(path: String) async throws -> Any {
-        var token = try await loggedInToken() ?? temporaryToken()
+        var token: String
+        if let existing = await loggedInToken() {
+            token = existing
+        } else {
+            token = try await temporaryToken()
+        }
         var result = try await requestJSON(path: path, token: token)
         if result.status == 401 {
             anonToken = nil
             userToken = nil
-            token = try await loggedInToken() ?? temporaryToken()
+            if let existing = await loggedInToken() {
+                token = existing
+            } else {
+                token = try await temporaryToken()
+            }
             result = try await requestJSON(path: path, token: token)
         }
         guard result.status == 200 else { throw SourceError.http(result.status) }

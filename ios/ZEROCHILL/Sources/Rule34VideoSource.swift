@@ -67,7 +67,8 @@ final class Rule34VideoSource: SourceAdapter {
 
     private func fetchHTML(_ rawURL: String) async throws -> (html: String, finalURL: URL) {
         guard let url = URL(string: rawURL) else { throw SourceError.parsing("Rule34Video link") }
-        return try await client.fetchText(url, headers: requestHeaders(), timeout: 20, retries: 1)
+        let result = try await client.fetchText(url, headers: requestHeaders(), timeout: 20, retries: 1)
+        return (html: result.text, finalURL: result.finalURL)
     }
 
     // MARK: - Listings and search
