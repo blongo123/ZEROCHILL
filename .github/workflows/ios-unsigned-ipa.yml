@@ -48,7 +48,7 @@ jobs:
         run: |
           BUILD_NUMBER="$(cat ios/build/build-number.txt 2>/dev/null || date -u +%Y%m%d%H%M)"
           STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
-          NOTES="Unsigned iOS build, 18+ only. Install with AltStore, SideStore or Sideloadly."$'\n\n'"Build: $BUILD_NUMBER, made $STAMP from commit ${{ github.sha }}."$'\n'"The IPA file is attached below."
+          NOTES="Unsigned iOS build, 18+ only. Install with AltStore, SideStore, BariStore or Sideloadly."$'\n\n'"Build: $BUILD_NUMBER, made $STAMP from commit ${{ github.sha }}."$'\n'"Direct IPA link (paste this into BariStore's Add IPA from a link, not the release page link):"$'\n'"${{ github.server_url }}/${{ github.repository }}/releases/download/ios-latest/ZEROCHILL.ipa"$'\n'"The IPA file is attached below."
           # One new release per build, so every new IPA is easy to find.
           TAG="ios-build-$BUILD_NUMBER"
           TITLE="ZEROCHILL iOS (unsigned IPA) - $STAMP"

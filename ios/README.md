@@ -30,7 +30,7 @@ simulator or archived yet. Every build step below must be done on a Mac.
    your team and change the bundle ID if your team already uses it.
 4. Select an iOS 17+ device or simulator and press Run.
 
-## Build an unsigned IPA (for AltStore / SideStore / Sideloadly)
+## Build an unsigned IPA (for AltStore / SideStore / BariStore / Sideloadly)
 
 On a Mac, from the repository root:
 
@@ -39,7 +39,9 @@ bash ios/scripts/build-unsigned-ipa.sh
 ```
 
 The script runs `xcodebuild archive` with code signing disabled, copies `ZEROCHILL.app` into
-`Payload/` and zips it. Output: `ios/build/ZEROCHILL.ipa`.
+`Payload/`, then packs and checks it with `ios/scripts/package_ipa.py`. Output: `ios/build/ZEROCHILL.ipa`.
+The archive holds only files under `Payload/`, keeps the Unix file modes and leaves out macOS
+metadata files, as AltStore, SideStore and BariStore expect.
 
 Manual equivalent:
 
@@ -51,22 +53,28 @@ xcodebuild archive \
 
 mkdir -p ios/build/ipa/Payload
 cp -R ios/build/ZEROCHILL.xcarchive/Products/Applications/ZEROCHILL.app ios/build/ipa/Payload/
-cd ios/build/ipa && zip -qry ../ZEROCHILL.ipa Payload
+python3 ios/scripts/package_ipa.py package ios/build/ipa ios/build/ZEROCHILL.ipa
 ```
 
+To check an existing file: `python3 ios/scripts/package_ipa.py verify ZEROCHILL.ipa`.
 The script prints the file size and SHA-256 checksum at the end. Keep `ios/build/` out of git.
 
 ## Sideload
 
-Free Apple ID (AltStore / SideStore):
+Free Apple ID (AltStore / SideStore / BariStore):
 
-1. Install AltServer (Windows/Mac) and AltStore on the iPhone or iPad, or SideStore with a pairing file.
-   Sign both with the same Apple ID.
+1. Install AltServer (Windows/Mac) and AltStore on the iPhone or iPad, or SideStore with a pairing file,
+   or BariStore (it runs in a-Shell mini). Sign with the same Apple ID.
 2. Put `ZEROCHILL.ipa` on the iPhone or iPad (AirDrop, Files or iCloud Drive), or serve it from AltServer.
 3. In AltStore: My Apps → + → choose `ZEROCHILL.ipa`. In SideStore: Browse/My Apps → +.
-4. With a free Apple ID the app must be refreshed every 7 days, you can keep at most 3 sideloaded
+   In BariStore: Add IPA → From Files → choose `ZEROCHILL.ipa`.
+4. In BariStore's Add IPA → From a link, paste the direct IPA link
+   `https://github.com/blongo123/ZEROCHILL/releases/download/ios-latest/ZEROCHILL.ipa`.
+   Do not paste the GitHub release page link: that is a web page, not the IPA, and BariStore
+   reports "This file is not an IPA."
+5. With a free Apple ID the app must be refreshed every 7 days, you can keep at most 3 sideloaded
    apps, and the free provisioning profile needs a unique bundle ID if a conflict is reported.
-5. The first launch needs internet for the first package-free start only if you sideload from a
+6. The first launch needs internet for the first package-free start only if you sideload from a
    Mac with AltServer; the app itself has no account requirement.
 
 Paid Apple Developer account: use Sideloadly or AltStore with the paid Apple ID, or sign the

@@ -74,7 +74,7 @@ fi
 echo "==> Packaging Payload/ZEROCHILL.app into $OUTPUT"
 mkdir -p "$STAGING/Payload"
 cp -R "$APP" "$STAGING/Payload/"
-(cd "$STAGING" && /usr/bin/zip -qry "$OUTPUT" Payload)
+python3 "$SCRIPT_DIR/package_ipa.py" package "$STAGING" "$OUTPUT"
 rm -rf "$STAGING"
 
 echo "==> Done (build $BUILD_NUMBER)"
