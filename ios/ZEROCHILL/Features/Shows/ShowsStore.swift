@@ -239,26 +239,32 @@ final class ShowsStore: ObservableObject {
             if nextFeatured == nil { nextFeatured = rawFeatured }
         } else {
             let confidence = profile.confidence
-            let jitterRange = max(0.5, 6.0 * (1 - confidence))
-            func blended(_ item: MediaItem) -> Double {
-                profile.score(item: item) * confidence + Double.random(in: 0..<jitterRange)
+            let jitterRange = max(0.5, 6.0 * (1.0 - confidence))
+
+            var rankedAll: [(item: MediaItem, value: Double)] = []
+            for item in allRaw {
+                let value = profile.score(item: item)
+                if value > 0 {
+                    rankedAll.append((item: item, value: value))
+                }
             }
+            rankedAll.sort { lhs, rhs in lhs.value > rhs.value }
 
-            let rankedAll = allRaw
-                .map { (item: $0, value: profile.score(item: $0)) }
-                .filter { $0.value > 0 }
-                .sorted { $0.value > $1.value }
-
-            let picked = rankedAll.prefix(24).map { $0.item }
+            var picked: [MediaItem] = []
+            for entry in rankedAll.prefix(24) {
+                picked.append(entry.item)
+            }
             if picked.count >= 4 {
-                nextRails["foryou"] = Array(picked)
+                nextRails["foryou"] = picked
                 nextOrder.append("foryou")
                 titles["foryou"] = "Picked for you"
             }
 
+            var followedList = followedItems
+            followedList.sort { lhs, rhs in profile.score(item: lhs) > profile.score(item: rhs) }
             var uniqueFollowed: [MediaItem] = []
             var seenFollowed = Set<String>()
-            for item in followedItems.sorted(by: { profile.score(item: $0) > profile.score(item: $1) }) {
+            for item in followedList {
                 if seenFollowed.insert(item.id).inserted {
                     uniqueFollowed.append(item)
                 }
@@ -272,22 +278,29 @@ final class ShowsStore: ObservableObject {
             let topTags = Set(profile.topTags.map { $0.lowercased() })
             if !topTags.isEmpty {
                 let topCreatorKeys = Set(profile.topCreators)
-                let related = allRaw
-                    .filter { item in
-                        let tags = Set((item.tags ?? []).map { $0.lowercased() })
-                        guard !tags.isDisjoint(with: topTags) else { return false }
-                        return !topCreatorKeys.contains(CreatorItem.nameKey(item.creator ?? ""))
-                    }
-                    .sorted { profile.score(item: $0) > profile.score(item: $1) }
-                if related.count >= 4 {
+                var relatedItems: [MediaItem] = []
+                for item in allRaw {
+                    let itemTags = Set((item.tags ?? []).map { $0.lowercased() })
+                    if itemTags.isDisjoint(with: topTags) { continue }
+                    let creatorKey = CreatorItem.nameKey(item.creator ?? "")
+                    if topCreatorKeys.contains(creatorKey) { continue }
+                    relatedItems.append(item)
+                }
+                relatedItems.sort { lhs, rhs in profile.score(item: lhs) > profile.score(item: rhs) }
+                if relatedItems.count >= 4 {
                     let name = topInterestName(profile: profile, follows: follows, items: allRaw)
-                    nextRails["related"] = Array(related.prefix(20))
+                    nextRails["related"] = Array(relatedItems.prefix(20))
                     nextOrder.append("related")
-                    titles["related"] = name.map { "More like \($0)" } ?? "More like what you like"
+                    if let name = name {
+                        titles["related"] = "More like " + name
+                    } else {
+                        titles["related"] = "More like what you like"
+                    }
                 }
             }
 
-            let orderedKeys = rawRails.keys.sorted { lhs, rhs in
+            var orderedKeys = Array(rawRails.keys)
+            orderedKeys.sort { lhs, rhs in
                 let left = railRelevance(rawRails[lhs] ?? [], profile: profile)
                 let right = railRelevance(rawRails[rhs] ?? [], profile: profile)
                 if left != right { return left > right }
@@ -295,17 +308,30 @@ final class ShowsStore: ObservableObject {
             }
             for key in orderedKeys {
                 guard let items = rawRails[key], !items.isEmpty else { continue }
-                let ordered = items.enumerated()
-                    .map { (offset: $0.offset, item: $0.element, value: blended($0.element)) }
-                    .sorted { $0.value == $1.value ? $0.offset < $1.offset : $0.value > $1.value }
-                    .map { $0.item }
+                var scored: [(offset: Int, item: MediaItem, value: Double)] = []
+                for (offset, item) in items.enumerated() {
+                    let score = profile.score(item: item) * confidence + Double.random(in: 0..<jitterRange)
+                    scored.append((offset: offset, item: item, value: score))
+                }
+                scored.sort { lhs, rhs in
+                    if lhs.value == rhs.value { return lhs.offset < rhs.offset }
+                    return lhs.value > rhs.value
+                }
+                var ordered: [MediaItem] = []
+                for entry in scored {
+                    ordered.append(entry.item)
+                }
                 nextRails[key] = ordered
                 nextOrder.append(key)
                 titles[key] = railTitleByKey[key] ?? key
             }
 
             if nextFeatured == nil {
-                nextFeatured = rankedAll.first?.item ?? rawFeatured
+                if let first = rankedAll.first {
+                    nextFeatured = first.item
+                } else {
+                    nextFeatured = rawFeatured
+                }
             }
         }
 
@@ -315,14 +341,19 @@ final class ShowsStore: ObservableObject {
         featured = nextFeatured ?? rawFeatured
 
         if cold {
-            creatorShelves = rawShelves.shuffled().map { shelf in
-                OnlyFapStore.Shelf(id: shelf.id, title: shelf.title, creators: shelf.creators.shuffled())
+            var shuffledShelves: [OnlyFapStore.Shelf] = []
+            for shelf in rawShelves.shuffled() {
+                shuffledShelves.append(
+                    OnlyFapStore.Shelf(id: shelf.id, title: shelf.title, creators: shelf.creators.shuffled())
+                )
             }
+            creatorShelves = shuffledShelves
         } else {
             var shelves: [OnlyFapStore.Shelf] = []
             if !follows.isEmpty {
-                let followedCreators: [CreatorItem] = follows.map { favorite in
-                    CreatorItem(
+                var followedCreators: [CreatorItem] = []
+                for favorite in follows {
+                    followedCreators.append(CreatorItem(
                         id: favorite.id,
                         name: favorite.name,
                         handle: favorite.name,
@@ -330,19 +361,28 @@ final class ShowsStore: ObservableObject {
                         pageURL: favorite.pageURL,
                         sourceID: favorite.sourceID,
                         sourceName: favorite.sourceName
-                    )
+                    ))
                 }
                 shelves.append(OnlyFapStore.Shelf(id: "following", title: "People you follow", creators: followedCreators))
             }
-            let rankedShelves = rawShelves
-                .map { shelf -> (shelf: OnlyFapStore.Shelf, score: Double) in
-                    let sortedCreators = shelf.creators.sorted { profile.score(creator: $0) > profile.score(creator: $1) }
-                    let score = sortedCreators.prefix(8).reduce(0.0) { $0 + profile.score(creator: $1) }
-                    return (OnlyFapStore.Shelf(id: shelf.id, title: shelf.title, creators: sortedCreators), score)
+            var rankedShelves: [(shelf: OnlyFapStore.Shelf, score: Double)] = []
+            for shelf in rawShelves {
+                var sortedCreators = shelf.creators
+                sortedCreators.sort { lhs, rhs in profile.score(creator: lhs) > profile.score(creator: rhs) }
+                var score = 0.0
+                for creator in sortedCreators.prefix(8) {
+                    score += profile.score(creator: creator)
                 }
-                .sorted { $0.score == $1.score ? $0.shelf.title < $1.shelf.title : $0.score > $1.score }
-                .map { $0.shelf }
-            shelves.append(contentsOf: rankedShelves)
+                let rebuilt = OnlyFapStore.Shelf(id: shelf.id, title: shelf.title, creators: sortedCreators)
+                rankedShelves.append((shelf: rebuilt, score: score))
+            }
+            rankedShelves.sort { lhs, rhs in
+                if lhs.score == rhs.score { return lhs.shelf.title < rhs.shelf.title }
+                return lhs.score > rhs.score
+            }
+            for entry in rankedShelves {
+                shelves.append(entry.shelf)
+            }
             creatorShelves = shelves
         }
     }
