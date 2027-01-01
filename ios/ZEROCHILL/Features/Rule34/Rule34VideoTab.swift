@@ -102,6 +102,7 @@ final class Rule34VideoStore: ObservableObject {
     @Published private(set) var notice: String?
     @Published var sort: Rule34Sort = .latest
     @Published private(set) var categories: [Rule34Category] = []
+    @Published private(set) var recommendations: [MediaPost] = []
 
     private let source = Rule34VideoSource()
     private var generation = 0
@@ -119,6 +120,19 @@ final class Rule34VideoStore: ObservableObject {
         didLoad = true
         Task { await loadCategories() }
         await reload()
+        await loadRecommendations()
+    }
+
+    /// Signed-in For you picks shown as a row on the R34V home screen.
+    func loadRecommendations(force: Bool = false) async {
+        guard SourceAccountStore.shared.isSignedIn("rule34video") else {
+            recommendations = []
+            return
+        }
+        if !force && !recommendations.isEmpty { return }
+        if let result = try? await source.accountForYou(page: 1) {
+            recommendations = Array(result.posts.prefix(6))
+        }
     }
 
     func loadCategories() async {
@@ -310,7 +324,9 @@ final class Rule34PagedStore: ObservableObject {
 final class Rule34SearchStore: ObservableObject {
     @Published var query = ""
     @Published private(set) var activeQuery = ""
-    @Published var sort: Rule34Sort = .latest
+    @Published var sort: Rule34Sort = .relevance
+    @Published private(set) var suggestions = Rule34Suggestions()
+    @Published private(set) var isLoadingSuggestions = false
     @Published private(set) var landing: Rule34SearchLanding?
     @Published private(set) var isLoadingLanding = false
     @Published private(set) var landingError: String?
@@ -325,11 +341,51 @@ final class Rule34SearchStore: ObservableObject {
     private let source = Rule34VideoSource()
     private var generation = 0
     private var didLoadLanding = false
+    private var suggestionGeneration = 0
+    private var suggestionTask: Task<Void, Never>?
 
     init(initialQuery: String? = nil) {
         if let initialQuery = initialQuery {
             query = initialQuery
         }
+    }
+
+    /// Handles text edits and loads live tags, categories and artists after a short pause.
+    func queryChanged(_ text: String) {
+        query = text
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        suggestionTask?.cancel()
+        suggestionGeneration += 1
+        let started = suggestionGeneration
+        if trimmed.isEmpty {
+            suggestions = Rule34Suggestions()
+            isLoadingSuggestions = false
+            if !activeQuery.isEmpty { clearResults() }
+            return
+        }
+        if activeQuery.lowercased() == trimmed.lowercased() {
+            suggestions = Rule34Suggestions()
+            isLoadingSuggestions = false
+            return
+        }
+        if trimmed.count < 2 {
+            suggestions = Rule34Suggestions()
+            isLoadingSuggestions = false
+            return
+        }
+        isLoadingSuggestions = true
+        suggestionTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.loadSuggestions(for: trimmed, started: started)
+        }
+    }
+
+    private func loadSuggestions(for text: String, started: Int) async {
+        let result = try? await source.searchSuggestions(query: text)
+        guard suggestionGeneration == started else { return }
+        suggestions = result ?? Rule34Suggestions()
+        isLoadingSuggestions = false
     }
 
     func loadInitial() async {
@@ -368,15 +424,19 @@ final class Rule34SearchStore: ObservableObject {
     func submitSearch() async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            await clearResults()
+            clearResults()
             return
         }
+        suggestionTask?.cancel()
+        suggestionGeneration += 1
+        suggestions = Rule34Suggestions()
+        isLoadingSuggestions = false
         InterestStore.shared.recordSearch(trimmed)
         activeQuery = trimmed
         await reload()
     }
 
-    func clearResults() async {
+    func clearResults() {
         activeQuery = ""
         posts = []
         errorMessage = nil
@@ -384,6 +444,8 @@ final class Rule34SearchStore: ObservableObject {
         totalPages = nil
         hasMore = false
         page = 1
+        suggestions = Rule34Suggestions()
+        isLoadingSuggestions = false
     }
 
     func setSort(_ next: Rule34Sort) async {
@@ -455,6 +517,7 @@ final class Rule34SearchStore: ObservableObject {
 @MainActor
 struct Rule34VideoTab: View {
     @EnvironmentObject private var theme: AppTheme
+    @ObservedObject private var accounts = SourceAccountStore.shared
     @StateObject private var store = Rule34VideoStore()
     @State private var path = NavigationPath()
     @State private var showMenu = false
@@ -478,6 +541,9 @@ struct Rule34VideoTab: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 Color.clear.frame(height: 1).id("top")
                                 quickButtons
+                                if accounts.isSignedIn("rule34video"), !store.recommendations.isEmpty {
+                                    recommendedSection
+                                }
                                 if let notice = store.notice, !notice.isEmpty {
                                     noticeBanner(notice)
                                 }
@@ -561,6 +627,7 @@ struct Rule34VideoTab: View {
             .sheet(isPresented: $showSort) {
                 Rule34SortSheet(
                     selected: store.sort,
+                    options: Rule34Sort.browseCases,
                     onSelect: { next in
                         showSort = false
                         Task { await store.setSort(next) }
@@ -571,10 +638,13 @@ struct Rule34VideoTab: View {
                 Task {
                     await SourceAccountStore.shared.sync("rule34video")
                     await store.reload()
+                    await store.loadRecommendations(force: true)
                 }
             }) { source in
-                SourceLoginView(descriptor: source)
-                    .environmentObject(theme)
+                SourceLoginView(descriptor: source, onSignedIn: {
+                    loginSource = nil
+                })
+                .environmentObject(theme)
             }
             .sheet(isPresented: $showAccountSheet) {
                 SourceAccountPanel(
@@ -586,12 +656,48 @@ struct Rule34VideoTab: View {
                     accent: Rule34Style.accent,
                     textColor: .white,
                     mutedColor: Rule34Style.muted,
-                    onChanged: {}
+                    onChanged: {
+                        Task { await store.loadRecommendations(force: true) }
+                    }
                 )
                 .environmentObject(theme)
             }
         }
         .task { await store.loadIfNeeded() }
+        .onChange(of: accounts.signedInIDs) { _, _ in
+            Task { await store.loadRecommendations(force: true) }
+        }
+    }
+
+    private var recommendedSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Recommended for you")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 0)
+                NavigationLink(value: Rule34Route.forYou) {
+                    Text("See all")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Rule34Style.accentLight)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 2)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 10) {
+                    ForEach(store.recommendations) { post in
+                        NavigationLink(value: Rule34Route.video(post)) {
+                            Rule34VideoCard(post: post)
+                                .frame(width: 186)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(post.shortTitle)
+                    }
+                }
+            }
+        }
+        .padding(.top, 2)
     }
 
     // MARK: - Header
@@ -963,7 +1069,7 @@ struct Rule34VideoTab: View {
 
     private func openAccount() {
         theme.tapFeedback()
-        if SourceAccountStore.shared.isSignedIn("rule34video") {
+        if accounts.isSignedIn("rule34video") {
             showAccountSheet = true
         } else {
             loginSource = SourceAccountStore.shared.descriptor("rule34video")

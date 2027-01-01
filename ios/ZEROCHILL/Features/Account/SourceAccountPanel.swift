@@ -20,6 +20,13 @@ struct SourceAccountPanel: View {
 
     private var signedIn: Bool { accounts.isSignedIn(sourceID) }
     private var syncing: Bool { accounts.isSyncing(sourceID) }
+    private var profile: SourceAccountProfile? { accounts.profile(sourceID) }
+
+    private var accountName: String {
+        if !signedIn { return "Not signed in" }
+        if let name = profile?.username, !name.isEmpty { return name }
+        return "Signed in to " + displayName
+    }
 
     var body: some View {
         ScrollView {
@@ -43,17 +50,61 @@ struct SourceAccountPanel: View {
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 8) {
-                        Image(systemName: signedIn ? "checkmark.circle.fill" : "person.crop.circle")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(signedIn ? Color.green : mutedColor)
-                        Text(signedIn ? "Signed in to \(displayName)" : "Not signed in")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(textColor)
+                    HStack(spacing: 10) {
+                        if signedIn {
+                            if let avatar = profile?.avatarURL, let url = URL(string: avatar), !avatar.isEmpty {
+                                RemoteImage(url: url, headers: ["User-Agent": SourceAccountStore.mobileUserAgent])
+                                    .frame(width: 42, height: 42)
+                                    .clipShape(Circle())
+                                    .background(surface)
+                            } else {
+                                ZStack {
+                                    Circle().fill(accent.opacity(0.25)).frame(width: 42, height: 42)
+                                    Image(systemName: "person.fill")
+                                        .font(.system(size: 17, weight: .bold))
+                                        .foregroundStyle(accent)
+                                }
+                            }
+                        } else {
+                            Image(systemName: "person.crop.circle")
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundStyle(mutedColor)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(accountName)
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(textColor)
+                                .lineLimit(1)
+                            if signedIn {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(Color.green)
+                                    Text("Signed in to \(displayName)")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(mutedColor)
+                                }
+                            }
+                        }
+                    }
+                    if signedIn, let profile = profile {
+                        HStack(spacing: 12) {
+                            if let favorites = profile.favoritesCount {
+                                Text("\(favorites) favourites")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(textColor)
+                            }
+                            if let subscriptions = profile.subscriptionsCount {
+                                Text("\(subscriptions) subscriptions")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(textColor)
+                            }
+                            Spacer(minLength: 0)
+                        }
                     }
                     Text(signedIn
-                         ? "ZEROCHILL can import your favorites, likes and followed creators from \(displayName)."
-                         : "Log in to \(displayName) to import your favorites, likes and followed creators.")
+                         ? "ZEROCHILL imports your favourites, likes and followed creators from \(displayName). Your \(displayName) pages in the app use this account."
+                         : "Log in to \(displayName) to import your favourites, likes and followed creators.")
                         .font(.system(size: 13))
                         .foregroundStyle(mutedColor)
                         .fixedSize(horizontal: false, vertical: true)
@@ -86,12 +137,29 @@ struct SourceAccountPanel: View {
                     } label: {
                         Text(signedIn ? "Log in again" : "Log in to \(displayName)")
                             .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(signedIn ? textColor : .white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
                             .background(signedIn ? surface : accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
+
+                    if signedIn {
+                        Button {
+                            Task {
+                                await accounts.signOut(sourceID)
+                                onChanged()
+                            }
+                        } label: {
+                            Text("Sign out")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(mutedColor)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     if let message = accounts.messages[sourceID] ?? accounts.errors[sourceID], !message.isEmpty {
                         Text(message)
@@ -129,8 +197,10 @@ struct SourceAccountPanel: View {
                 onChanged()
             }
         }) { source in
-            SourceLoginView(descriptor: source)
-                .environmentObject(theme)
+            SourceLoginView(descriptor: source, onSignedIn: {
+                loginSource = nil
+            })
+            .environmentObject(theme)
         }
     }
 }

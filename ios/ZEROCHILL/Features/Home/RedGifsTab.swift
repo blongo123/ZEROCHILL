@@ -252,78 +252,200 @@ final class RedGifsFeedStore: ObservableObject {
     }
 }
 
-/// Search screen state: suggestions, result tabs, order and paging.
+/// Search screen state, mirroring redgifs.com/search: live suggestions in
+/// Niches / Creators / Tags / All tabs, then GIFs / Images / Creators / Niches
+/// result pages with the site's orders and Verified only filter.
 @MainActor
 final class RedGifsSearchStore: ObservableObject {
-    enum SearchTab: String, CaseIterable, Identifiable {
+    enum SuggestionTab: String, CaseIterable, Identifiable {
+        case niches
+        case creators
+        case tags
+        case all
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .niches: return "Niches"
+            case .creators: return "Creators"
+            case .tags: return "Tags"
+            case .all: return "All"
+            }
+        }
+    }
+
+    enum SearchTopic: String, CaseIterable, Identifiable {
         case gifs
+        case images
         case creators
         case niches
-        case tags
 
         var id: String { rawValue }
 
         var title: String {
             switch self {
             case .gifs: return "GIFs"
+            case .images: return "Images"
             case .creators: return "Creators"
             case .niches: return "Niches"
-            case .tags: return "Tags"
             }
         }
     }
 
     @Published var query = ""
     @Published private(set) var activeQuery = ""
-    @Published var searchTab: SearchTab = .gifs
-    @Published var order: RedGifsOrder = .trending
+    @Published var suggestionTab: SuggestionTab = .niches
+    @Published var topic: SearchTopic = .gifs
+    @Published var order: RedGifsOrder = .relevance
+    @Published var verifiedOnly = false
     @Published private(set) var items: [MediaItem] = []
     @Published private(set) var creators: [RedGifsUser] = []
     @Published private(set) var niches: [RedGifsNiche] = []
-    @Published private(set) var tags: [String] = []
-    @Published private(set) var trendingTags: [String] = []
+    @Published private(set) var suggestedTags: [RedGifsTagStat] = []
+    @Published private(set) var suggestedCreators: [RedGifsUser] = []
     @Published private(set) var suggestedNiches: [RedGifsNiche] = []
-    @Published private(set) var recentSearches: [String] = []
+    @Published private(set) var trendingTags: [RedGifsTagStat] = []
+    @Published private(set) var history: [RedGifsSearchHistoryItem] = []
+    @Published private(set) var localRecent: [String] = []
     @Published private(set) var isLoading = false
     @Published private(set) var isLoadingMore = false
     @Published private(set) var isLoadingSuggestions = false
+    @Published private(set) var isLoadingLanding = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var hasMore = false
+    @Published private(set) var total: Int?
 
     private let recentKey = "zc.redgifs.recentSearches.v1"
     private var page = 1
     private var generation = 0
-    private var didLoadSuggestions = false
+    private var suggestionGeneration = 0
+    private var didLoadLanding = false
+    private var suggestionTask: Task<Void, Never>?
 
     init() {
-        recentSearches = UserDefaults.standard.stringArray(forKey: recentKey) ?? []
+        localRecent = UserDefaults.standard.stringArray(forKey: recentKey) ?? []
     }
 
-    func loadSuggestions() async {
-        guard !didLoadSuggestions else { return }
-        didLoadSuggestions = true
+    var isShowingResults: Bool {
+        !activeQuery.isEmpty && query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == activeQuery.lowercased()
+    }
+
+    var isTyping: Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isShowingResults
+    }
+
+    var orderOptions: [RedGifsOrder] {
+        switch topic {
+        case .gifs, .images:
+            return RedGifsOrder.searchOptions
+        case .creators:
+            return [.relevance, .trending, .latest]
+        case .niches:
+            return [.relevance, .trending, .latest]
+        }
+    }
+
+    var orderQueryValue: String {
+        switch topic {
+        case .gifs, .images:
+            return order.rawValue
+        case .creators:
+            switch order {
+            case .relevance: return "best_match"
+            case .trending: return "trending"
+            case .topWeek: return "top7"
+            case .topMonth: return "top28"
+            case .latest: return "latest"
+            }
+        case .niches:
+            switch order {
+            case .relevance: return "best_match"
+            case .trending: return "trending"
+            case .topWeek: return "subscribers"
+            case .topMonth: return "subscribers"
+            case .latest: return "latest"
+            }
+        }
+    }
+
+    func loadLanding() async {
+        guard !didLoadLanding else { return }
+        didLoadLanding = true
+        isLoadingLanding = true
+        defer { isLoadingLanding = false }
+        async let trendingTask = RedGifsService.shared.trendingTags()
+        async let historyTask = RedGifsService.shared.searchHistory()
+        if let tags = try? await trendingTask { trendingTags = tags }
+        let remoteHistory = await historyTask
+        history = remoteHistory
+    }
+
+    func queryChanged(_ text: String) {
+        query = text
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            suggestionTask?.cancel()
+            suggestionGeneration += 1
+            suggestedTags = []
+            suggestedCreators = []
+            suggestedNiches = []
+            isLoadingSuggestions = false
+            if !activeQuery.isEmpty {
+                clearResults()
+            }
+            return
+        }
+        if isShowingResults {
+            return
+        }
+        suggestionTask?.cancel()
+        suggestionGeneration += 1
+        let started = suggestionGeneration
+        if trimmed.count < 2 {
+            suggestedTags = []
+            suggestedCreators = []
+            suggestedNiches = []
+            isLoadingSuggestions = false
+            return
+        }
         isLoadingSuggestions = true
-        defer { isLoadingSuggestions = false }
-        if let list = try? await RedGifsService.shared.niches(page: 1, count: 20), !list.isEmpty {
-            suggestedNiches = list
+        suggestionTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.loadSuggestions(for: trimmed, generation: started)
         }
-        if let result = try? await RedGifsService.shared.search(query: "", order: .trending, page: 1) {
-            trendingTags = Array(result.tags.prefix(28))
-        }
+    }
+
+    private func loadSuggestions(for text: String, generation started: Int) async {
+        async let tagsTask = RedGifsService.shared.suggestTags(query: text)
+        async let creatorsTask = RedGifsService.shared.searchCreators(query: text, order: "best_match", page: 1, count: 3)
+        async let nichesTask = RedGifsService.shared.searchNiches(query: text, order: "best_match", page: 1, count: 3)
+        let tags = (try? await tagsTask) ?? []
+        let creators = (try? await creatorsTask)?.users ?? []
+        let niches = (try? await nichesTask)?.niches ?? []
+        guard suggestionGeneration == started else { return }
+        suggestedTags = Array(tags.prefix(3))
+        suggestedCreators = Array(creators.prefix(3))
+        suggestedNiches = Array(niches.prefix(3))
+        isLoadingSuggestions = false
     }
 
     func submitSearch() async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            await clearSearch()
+            clearResults()
             return
         }
+        query = trimmed
         addRecent(trimmed)
         InterestStore.shared.recordSearch(trimmed)
         activeQuery = trimmed
-        searchTab = .gifs
-        order = .trending
+        topic = .gifs
+        order = .relevance
+        verifiedOnly = false
         await reload()
+        Task { await RedGifsService.shared.addSearchHistory(value: trimmed, type: "free_type") }
     }
 
     func search(for text: String) async {
@@ -331,33 +453,74 @@ final class RedGifsSearchStore: ObservableObject {
         await submitSearch()
     }
 
-    func clearSearch() async {
+    func seeMore(_ tab: SuggestionTab) async {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        addRecent(trimmed)
+        InterestStore.shared.recordSearch(trimmed)
+        activeQuery = trimmed
+        switch tab {
+        case .niches:
+            topic = .niches
+            order = .relevance
+        case .creators:
+            topic = .creators
+            order = .relevance
+        case .tags, .all:
+            topic = .gifs
+            order = .relevance
+        }
+        verifiedOnly = false
+        await reload()
+    }
+
+    func clearSearch() {
         query = ""
+        clearResults()
+    }
+
+    func clearResults() {
         activeQuery = ""
         items = []
         creators = []
         niches = []
-        tags = []
         errorMessage = nil
         hasMore = false
+        total = nil
+        page = 1
+        suggestionGeneration += 1
     }
 
-    func selectTab(_ tab: SearchTab) {
-        searchTab = tab
+    func selectTopic(_ next: SearchTopic) async {
+        guard next != topic else { return }
+        topic = next
+        if next == .creators || next == .niches {
+            if order != .relevance && order != .trending && order != .latest {
+                order = .relevance
+            }
+        }
+        if !activeQuery.isEmpty {
+            await reload()
+        }
     }
 
     func setOrder(_ next: RedGifsOrder) async {
         guard next != order else { return }
         order = next
-        if !activeQuery.isEmpty {
-            searchTab = .gifs
-            await reload()
-        }
+        if !activeQuery.isEmpty { await reload() }
+    }
+
+    func setVerified(_ value: Bool) async {
+        guard value != verifiedOnly else { return }
+        verifiedOnly = value
+        if !activeQuery.isEmpty { await reload() }
     }
 
     func clearRecent() {
-        recentSearches = []
+        history = []
+        localRecent = []
         UserDefaults.standard.removeObject(forKey: recentKey)
+        Task { await RedGifsService.shared.clearSearchHistory() }
     }
 
     func reload() async {
@@ -368,9 +531,9 @@ final class RedGifsSearchStore: ObservableObject {
         items = []
         creators = []
         niches = []
-        tags = []
         errorMessage = nil
         hasMore = false
+        total = nil
         isLoading = true
         isLoadingMore = false
         defer { if generation == started { isLoading = false } }
@@ -393,60 +556,92 @@ final class RedGifsSearchStore: ObservableObject {
             }
         }
         do {
-            let result = try await RedGifsService.shared.search(query: activeQuery, order: order, page: page)
-            guard generation == started else { return }
-            applyMeta(result, reset: reset)
-            let mapped = result.gifs.compactMap { RedGifsSource.item(from: $0) }.filter { $0.kind == .video }
-            let known = Set(items.map { $0.id })
-            var fresh: [MediaItem] = []
-            for item in mapped where !known.contains(item.id) {
-                fresh.append(item)
-            }
-            if fresh.isEmpty {
-                hasMore = false
-                if items.isEmpty && searchTab == .gifs {
-                    errorMessage = "No GIFs matched “" + activeQuery + "”."
+            switch topic {
+            case .gifs, .images:
+                let type = topic == .images ? "i" : "g"
+                let result = try await RedGifsService.shared.searchGifs(
+                    query: activeQuery,
+                    type: type,
+                    order: order,
+                    page: page,
+                    count: 40,
+                    verified: verifiedOnly
+                )
+                guard generation == started else { return }
+                let mapped = result.gifs.compactMap { RedGifsSource.item(from: $0) }
+                let known = Set(items.map { $0.id })
+                var fresh: [MediaItem] = []
+                for item in mapped where !known.contains(item.id) {
+                    fresh.append(item)
                 }
-            } else {
-                items.append(contentsOf: fresh)
-                page += 1
-                hasMore = result.hasMore
+                total = result.total
+                if fresh.isEmpty {
+                    hasMore = false
+                    if items.isEmpty { errorMessage = "No results for “" + activeQuery + "”." }
+                } else {
+                    items.append(contentsOf: fresh)
+                    page += 1
+                    hasMore = result.hasMore
+                }
+            case .creators:
+                let result = try await RedGifsService.shared.searchCreators(
+                    query: activeQuery,
+                    order: orderQueryValue,
+                    page: page,
+                    count: 30,
+                    verified: verifiedOnly
+                )
+                guard generation == started else { return }
+                let known = Set(creators.map { $0.id })
+                var fresh: [RedGifsUser] = []
+                for user in result.users where !known.contains(user.id) {
+                    fresh.append(user)
+                }
+                if fresh.isEmpty {
+                    hasMore = false
+                    if creators.isEmpty { errorMessage = "No creators found for “" + activeQuery + "”." }
+                } else {
+                    creators.append(contentsOf: fresh)
+                    page += 1
+                    hasMore = result.hasMore
+                }
+            case .niches:
+                let result = try await RedGifsService.shared.searchNiches(
+                    query: activeQuery,
+                    order: orderQueryValue,
+                    page: page,
+                    count: 30
+                )
+                guard generation == started else { return }
+                let known = Set(niches.map { $0.id })
+                var fresh: [RedGifsNiche] = []
+                for niche in result.niches where !known.contains(niche.id) {
+                    fresh.append(niche)
+                }
+                if fresh.isEmpty {
+                    hasMore = false
+                    if niches.isEmpty { errorMessage = "No niches found for “" + activeQuery + "”." }
+                } else {
+                    niches.append(contentsOf: fresh)
+                    page += 1
+                    hasMore = result.hasMore
+                }
             }
         } catch is CancellationError {
             return
         } catch {
             guard generation == started else { return }
-            if items.isEmpty { errorMessage = error.localizedDescription }
-        }
-    }
-
-    private func applyMeta(_ result: RedGifsSearchResult, reset: Bool) {
-        if reset {
-            creators = result.users
-            niches = result.niches
-            tags = result.tags
-            return
-        }
-        let knownUsers = Set(creators.map { $0.id })
-        for user in result.users where !knownUsers.contains(user.id) {
-            creators.append(user)
-        }
-        let knownNiches = Set(niches.map { $0.id })
-        for niche in result.niches where !knownNiches.contains(niche.id) {
-            niches.append(niche)
-        }
-        let knownTags = Set(tags.map { $0.lowercased() })
-        for tag in result.tags where !knownTags.contains(tag.lowercased()) {
-            tags.append(tag)
+            if items.isEmpty && creators.isEmpty && niches.isEmpty { errorMessage = error.localizedDescription }
         }
     }
 
     private func addRecent(_ text: String) {
-        var list = recentSearches.filter { $0.lowercased() != text.lowercased() }
-        list.insert(text, at: 0)
-        if list.count > 10 { list = Array(list.prefix(10)) }
-        recentSearches = list
-        UserDefaults.standard.set(list, forKey: recentKey)
+        var local = UserDefaults.standard.stringArray(forKey: recentKey) ?? []
+        local = local.filter { $0.lowercased() != text.lowercased() }
+        local.insert(text, at: 0)
+        if local.count > 10 { local = Array(local.prefix(10)) }
+        localRecent = local
+        UserDefaults.standard.set(local, forKey: recentKey)
     }
 }
 
@@ -615,8 +810,10 @@ struct RedGifsTab: View {
                 await store.reloadAfterLogin()
             }
         }) { source in
-            SourceLoginView(descriptor: source)
-                .environmentObject(theme)
+            SourceLoginView(descriptor: source, onSignedIn: {
+                loginSource = nil
+            })
+            .environmentObject(theme)
         }
         .sheet(isPresented: $showAccountSheet) {
             SourceAccountPanel(
@@ -651,7 +848,7 @@ struct RedGifsTab: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.9))
-                    Text("Search RedGIFs..")
+                    Text("Search RedGIFs...")
                         .font(.system(size: 14))
                         .foregroundStyle(.white.opacity(0.75))
                     Spacer(minLength: 0)

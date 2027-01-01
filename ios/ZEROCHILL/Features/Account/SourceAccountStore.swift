@@ -9,6 +9,19 @@ struct SourceLoginDescriptor: Identifiable, Hashable {
     let subtitle: String
     let loginURL: String
     let cookieDomains: [String]
+    let userAgent: String
+}
+
+/// Account details read from a signed-in source website.
+struct SourceAccountProfile: Codable, Hashable {
+    var sourceID: String
+    var memberID: String
+    var username: String
+    var avatarURL: String?
+    var pageURL: String?
+    var favoritesCount: Int?
+    var subscriptionsCount: Int?
+    var updatedAt: Double
 }
 
 /// Result of one source sync.
@@ -16,6 +29,7 @@ struct SourceSyncOutcome {
     var verified: Bool
     var items: [MediaItem] = []
     var creators: [CreatorItem] = []
+    var profile: SourceAccountProfile? = nil
     var message: String? = nil
 
     static func notSignedIn(_ message: String? = nil) -> SourceSyncOutcome {
@@ -29,41 +43,48 @@ struct SourceSyncOutcome {
 final class SourceAccountStore: ObservableObject {
     static let shared = SourceAccountStore()
 
+    static let mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+
     static let sources: [SourceLoginDescriptor] = [
         SourceLoginDescriptor(
             id: "pawchive",
             title: "Pawchive",
             subtitle: "Favorite creators",
             loginURL: "https://pawchive.pw/account/login?location=/favorites",
-            cookieDomains: ["pawchive.pw"]
+            cookieDomains: ["pawchive.pw"],
+            userAgent: mobileUserAgent
         ),
         SourceLoginDescriptor(
             id: "onlyhaven",
             title: "OnlyHaven",
             subtitle: "Bookmarked creators",
             loginURL: "https://cum.st/auth/signin",
-            cookieDomains: ["cum.st"]
+            cookieDomains: ["cum.st"],
+            userAgent: mobileUserAgent
         ),
         SourceLoginDescriptor(
             id: "leakgallery",
             title: "LeakGallery",
             subtitle: "Bookmarks and likes",
             loginURL: "https://leakgallery.com/login",
-            cookieDomains: ["leakgallery.com"]
+            cookieDomains: ["leakgallery.com"],
+            userAgent: mobileUserAgent
         ),
         SourceLoginDescriptor(
             id: "redgifs",
             title: "RedGifs",
             subtitle: "Likes and followed creators",
             loginURL: "https://www.redgifs.com/login",
-            cookieDomains: ["redgifs.com"]
+            cookieDomains: ["redgifs.com"],
+            userAgent: RedGifsService.userAgent
         ),
         SourceLoginDescriptor(
             id: "rule34video",
             title: "R34V",
-            subtitle: "Favorite videos and subscriptions",
+            subtitle: "Favourites, For you and subscriptions",
             loginURL: "https://rule34video.com/login/",
-            cookieDomains: ["rule34video.com"]
+            cookieDomains: ["rule34video.com"],
+            userAgent: Rule34VideoSource.userAgent
         )
     ]
 
@@ -72,13 +93,15 @@ final class SourceAccountStore: ObservableObject {
     private enum Keys {
         static let signedIn = "zc.sourceAccounts.signedIn"
         static let messages = "zc.sourceAccounts.messages"
+        static let profiles = "zc.sourceAccounts.profiles"
     }
 
-    private static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+    private static let userAgent = mobileUserAgent
 
     @Published private(set) var signedInIDs: Set<String>
     @Published private(set) var messages: [String: String]
     @Published private(set) var errors: [String: String] = [:]
+    @Published private(set) var profiles: [String: SourceAccountProfile] = [:]
     @Published private(set) var syncingID: String?
     @Published private(set) var isSyncingAll = false
 
@@ -94,6 +117,20 @@ final class SourceAccountStore: ObservableObject {
         session = URLSession(configuration: config)
         signedInIDs = Set(UserDefaults.standard.stringArray(forKey: Keys.signedIn) ?? [])
         messages = (UserDefaults.standard.dictionary(forKey: Keys.messages) as? [String: String]) ?? [:]
+        if let data = UserDefaults.standard.data(forKey: Keys.profiles),
+           let saved = try? JSONDecoder().decode([String: SourceAccountProfile].self, from: data) {
+            profiles = saved
+        }
+    }
+
+    func profile(_ id: String) -> SourceAccountProfile? {
+        profiles[id]
+    }
+
+    /// Cookie header for a signed-in source, used by source pages that need the account.
+    func cookieHeader(forSourceID sourceID: String) async -> String {
+        guard let source = descriptor(sourceID) else { return "" }
+        return await cookieHeader(for: source.cookieDomains)
     }
 
     func descriptor(_ id: String) -> SourceLoginDescriptor? {
@@ -145,6 +182,10 @@ final class SourceAccountStore: ObservableObject {
             if outcome.verified {
                 signedInIDs.insert(sourceID)
                 persistSignedIn()
+                if let profile = outcome.profile {
+                    profiles[sourceID] = profile
+                    persistProfiles()
+                }
                 let addedItems = LibraryStore.shared.importSyncedItems(outcome.items)
                 let addedCreators = LibraryStore.shared.importSyncedCreators(outcome.creators)
                 if addedItems == 0 && addedCreators == 0 {
@@ -156,7 +197,9 @@ final class SourceAccountStore: ObservableObject {
                 }
             } else {
                 signedInIDs.remove(sourceID)
+                profiles[sourceID] = nil
                 persistSignedIn()
+                persistProfiles()
                 messages[sourceID] = nil
                 errors[sourceID] = outcome.message ?? "Sign in to \(source.title) to import your favorites, likes and creators."
             }
@@ -164,7 +207,9 @@ final class SourceAccountStore: ObservableObject {
         } catch let error as SourceError {
             if case .blocked = error {
                 signedInIDs.remove(sourceID)
+                profiles[sourceID] = nil
                 persistSignedIn()
+                persistProfiles()
                 messages[sourceID] = nil
                 errors[sourceID] = "Sign in to \(source.title) to import your favorites, likes and creators."
             } else {
@@ -186,9 +231,11 @@ final class SourceAccountStore: ObservableObject {
             redGifsCache = nil
         }
         signedInIDs.remove(sourceID)
+        profiles[sourceID] = nil
         messages[sourceID] = nil
         errors[sourceID] = nil
         persistSignedIn()
+        persistProfiles()
         persistMessages()
     }
 
@@ -198,6 +245,12 @@ final class SourceAccountStore: ObservableObject {
 
     private func persistMessages() {
         UserDefaults.standard.set(messages, forKey: Keys.messages)
+    }
+
+    private func persistProfiles() {
+        if let data = try? JSONEncoder().encode(profiles) {
+            UserDefaults.standard.set(data, forKey: Keys.profiles)
+        }
     }
 
     // MARK: - RedGifs account token (used by the Feed tab too)
@@ -554,7 +607,26 @@ final class SourceAccountStore: ObservableObject {
         guard await redGifsIDToken() != nil else {
             return .notSignedIn("Sign in to RedGifs to import your likes and followed creators.")
         }
-        _ = try await RedGifsService.shared.me()
+        let me = try await RedGifsService.shared.me()
+        let meRow = (me["user"] as? [String: Any]) ?? me
+        let meUsername = string(meRow, ["username", "name"])
+        var profile: SourceAccountProfile?
+        if !meUsername.isEmpty {
+            let avatar = normalizeURL(
+                string(meRow, ["profileImageUrl", "profileImage", "avatar", "thumbnail"]),
+                base: URL(string: "https://www.redgifs.com/")
+            )
+            profile = SourceAccountProfile(
+                sourceID: "redgifs",
+                memberID: meUsername,
+                username: meUsername,
+                avatarURL: avatar,
+                pageURL: "https://www.redgifs.com/users/" + meUsername,
+                favoritesCount: nil,
+                subscriptionsCount: (meRow["following"] as? NSNumber)?.intValue,
+                updatedAt: Date().timeIntervalSince1970
+            )
+        }
         var creators: [CreatorItem] = []
         var seenCreators = Set<String>()
         var page = 1
@@ -605,9 +677,9 @@ final class SourceAccountStore: ObservableObject {
         var seenItems = Set<String>()
         let uniqueItems = items.filter { seenItems.insert($0.id).inserted }
         if uniqueItems.isEmpty && creators.isEmpty {
-            return SourceSyncOutcome(verified: true, message: "Signed in. No RedGifs likes or followed creators were found yet.")
+            return SourceSyncOutcome(verified: true, profile: profile, message: "Signed in. No RedGifs likes or followed creators were found yet.")
         }
-        return SourceSyncOutcome(verified: true, items: uniqueItems, creators: creators)
+        return SourceSyncOutcome(verified: true, items: uniqueItems, creators: creators, profile: profile)
     }
 
     // MARK: - Rule34Video
@@ -617,23 +689,77 @@ final class SourceAccountStore: ObservableObject {
         guard !cookie.isEmpty else { return .notSignedIn() }
         let headers = [
             "Cookie": cookie,
-            "Accept": "text/html,application/xhtml+xml",
-            "Referer": "https://rule34video.com/"
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": "https://rule34video.com/",
+            "Origin": "https://rule34video.com"
         ]
         let my = try await fetch("https://rule34video.com/my/", headers: headers)
-        guard my.status == 200, !my.finalURL.path.contains("login") else {
+        let myHTML = String(data: my.data, encoding: .utf8) ?? ""
+        let finalMy = my.finalURL.absoluteString.lowercased()
+        guard my.status == 200,
+              !finalMy.contains("login"),
+              !myHTML.contains("id=\"login_pass\""),
+              !myHTML.contains("login-required") else {
             return .notSignedIn()
         }
-        let myHTML = String(data: my.data, encoding: .utf8) ?? ""
-        guard let memberID = Regex.firstMatch("rule34video\\.com/members/(\\d+)", in: myHTML) ?? Regex.firstMatch("/members/(\\d+)/", in: myHTML) else {
-            return SourceSyncOutcome(verified: true, message: "Signed in. Your Rule34Video profile was not found, so nothing was imported.")
+        var memberID = Rule34VideoSource.parseMemberID(from: myHTML)
+        if memberID == nil {
+            let cookieList = await cookies(for: ["rule34video.com"])
+            if let raw = cookieList.first(where: { $0.name == "kt_member" })?.value,
+               raw.range(of: "^[0-9]+$", options: .regularExpression) != nil {
+                memberID = raw
+            }
+        }
+        var profile: SourceAccountProfile?
+        if let id = memberID {
+            let memberURL = "https://rule34video.com/members/\(id)/"
+            if let member = try? await fetch(memberURL, headers: headers), member.status == 200 {
+                let html = String(data: member.data, encoding: .utf8) ?? ""
+                profile = Rule34VideoSource.parseProfile(from: html, baseURL: member.finalURL.absoluteString, memberID: id)
+            }
+            if profile == nil {
+                profile = Rule34VideoSource.parseProfile(from: myHTML, baseURL: my.finalURL.absoluteString, memberID: id)
+            }
         }
         var items: [MediaItem] = []
-        if let fav = try? await fetch("https://rule34video.com/members/\(memberID)/favourites/videos/", headers: headers), fav.status == 200 {
-            let html = String(data: fav.data, encoding: .utf8) ?? ""
-            let posts = Rule34VideoSource.parseCards(from: html, baseURL: fav.finalURL.absoluteString)
-            for post in posts {
-                if let media = post.primaryMedia { items.append(media) }
+        var seenItems = Set<String>()
+        let favouriteBases: [String]
+        if let id = memberID {
+            favouriteBases = [
+                "https://rule34video.com/members/\(id)/favourites/videos/",
+                "https://rule34video.com/my/favourites/videos/"
+            ]
+        } else {
+            favouriteBases = ["https://rule34video.com/my/favourites/videos/"]
+        }
+        var loadedFavourites = false
+        for baseURL in favouriteBases where !loadedFavourites {
+            guard let firstPage = try? await fetch(baseURL, headers: headers), firstPage.status == 200 else { continue }
+            let firstHTML = String(data: firstPage.data, encoding: .utf8) ?? ""
+            if firstHTML.contains("id=\"login_pass\"") || firstPage.finalURL.absoluteString.lowercased().contains("login") { continue }
+            let firstPosts = Rule34VideoSource.parseCards(from: firstHTML, baseURL: firstPage.finalURL.absoluteString)
+            if firstPosts.isEmpty { continue }
+            loadedFavourites = true
+            var page = 1
+            var posts = firstPosts
+            while page <= 4 {
+                var freshOnPage = 0
+                for post in posts {
+                    if let media = post.primaryMedia, seenItems.insert(media.id).inserted {
+                        items.append(media)
+                        freshOnPage += 1
+                    }
+                }
+                if freshOnPage == 0 { break }
+                page += 1
+                if page > 4 { break }
+                let nextURL = baseURL + "?page=\(page)"
+                guard let next = try? await fetch(nextURL, headers: headers), next.status == 200 else { break }
+                let nextHTML = String(data: next.data, encoding: .utf8) ?? ""
+                let nextPosts = Rule34VideoSource.parseCards(from: nextHTML, baseURL: next.finalURL.absoluteString)
+                if nextPosts.isEmpty { break }
+                posts = nextPosts
             }
         }
         var creators: [CreatorItem] = []
@@ -669,11 +795,9 @@ final class SourceAccountStore: ObservableObject {
                 }
             }
         }
-        var seenItems = Set<String>()
-        let uniqueItems = items.filter { seenItems.insert($0.id).inserted }
-        if uniqueItems.isEmpty && creators.isEmpty {
-            return SourceSyncOutcome(verified: true, message: "Signed in. No Rule34Video favorites or subscriptions were found yet.")
+        if items.isEmpty && creators.isEmpty {
+            return SourceSyncOutcome(verified: true, profile: profile, message: "Signed in. No Rule34Video favourites or subscriptions were found yet.")
         }
-        return SourceSyncOutcome(verified: true, items: uniqueItems, creators: creators)
+        return SourceSyncOutcome(verified: true, items: items, creators: creators, profile: profile)
     }
 }

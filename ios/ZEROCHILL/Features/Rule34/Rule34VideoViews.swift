@@ -440,6 +440,7 @@ struct Rule34FilterSortButtons: View {
 /// Bottom sheet with the site sort options: Newest, Most viewed, Top rated, Longest, Random.
 struct Rule34SortSheet: View {
     let selected: Rule34Sort
+    var options: [Rule34Sort] = Rule34Sort.browseCases
     let onSelect: (Rule34Sort) -> Void
 
     @EnvironmentObject private var theme: AppTheme
@@ -472,7 +473,7 @@ struct Rule34SortSheet: View {
 
             ScrollView {
                 VStack(spacing: 8) {
-                    ForEach(Rule34Sort.allCases) { option in
+                    ForEach(options) { option in
                         Button {
                             theme.tapFeedback()
                             onSelect(option)
@@ -498,7 +499,7 @@ struct Rule34SortSheet: View {
             .scrollIndicators(.hidden)
         }
         .background(Rule34Style.sheet.ignoresSafeArea())
-        .presentationDetents([.height(430)])
+        .presentationDetents([.height(options.count > 5 ? 480 : 430)])
         .presentationBackground(Rule34Style.sheet)
     }
 }
@@ -507,6 +508,7 @@ struct Rule34SortSheet: View {
 struct Rule34FilterSheet: View {
     let categories: [Rule34Category]
     let initialSort: Rule34Sort
+    var sortOptions: [Rule34Sort] = Rule34Sort.browseCases
     let onApply: (Rule34Filter) -> Void
 
     @EnvironmentObject private var theme: AppTheme
@@ -515,9 +517,10 @@ struct Rule34FilterSheet: View {
     @State private var categorySlug: String?
     @State private var query = ""
 
-    init(categories: [Rule34Category], initialSort: Rule34Sort, onApply: @escaping (Rule34Filter) -> Void) {
+    init(categories: [Rule34Category], initialSort: Rule34Sort, sortOptions: [Rule34Sort] = Rule34Sort.browseCases, onApply: @escaping (Rule34Filter) -> Void) {
         self.categories = categories
         self.initialSort = initialSort
+        self.sortOptions = sortOptions
         self.onApply = onApply
         _sort = State(initialValue: initialSort)
     }
@@ -556,7 +559,7 @@ struct Rule34FilterSheet: View {
                 VStack(alignment: .leading, spacing: 18) {
                     sectionTitle("Sort")
                     VStack(spacing: 6) {
-                        ForEach(Rule34Sort.allCases) { option in
+                        ForEach(sortOptions) { option in
                             Button {
                                 theme.tapFeedback()
                                 sort = option
@@ -957,8 +960,11 @@ struct Rule34VideoDetailView: View {
     @EnvironmentObject private var theme: AppTheme
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var library = LibraryStore.shared
+    @ObservedObject private var accounts = SourceAccountStore.shared
     @State private var post: MediaPost
     @State private var meta = Rule34VideoMeta()
+    @State private var favouritePending = false
+    @State private var favouriteNote: String?
     @State private var related: [MediaPost] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
@@ -1040,6 +1046,14 @@ struct Rule34VideoDetailView: View {
 
                         toolsPanel
                             .padding(.horizontal, 10)
+
+                        if let note = favouriteNote, !note.isEmpty {
+                            Text(note)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Rule34Style.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 10)
+                        }
 
                         if selectedTab == 0 {
                             infoContent
@@ -1167,7 +1181,7 @@ struct Rule34VideoDetailView: View {
 
                     Button {
                         theme.tapFeedback()
-                        toggleFavorite()
+                        Task { await toggleFavourite() }
                     } label: {
                         actionLabel(
                             icon: isSaved ? "heart.fill" : "heart",
@@ -1176,6 +1190,7 @@ struct Rule34VideoDetailView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .disabled(favouritePending)
 
                     Button {
                         theme.tapFeedback()
@@ -1425,6 +1440,35 @@ struct Rule34VideoDetailView: View {
         guard let item = item else { return }
         let saved = library.toggleSave(item, list: .favorites)
         if saved { theme.successFeedback() }
+    }
+
+    /// Toggles the device favourite, then updates the signed-in Rule34Video favourites list.
+    private func toggleFavourite() async {
+        guard let item = item else { return }
+        let wasSaved = library.isSaved(itemID: item.id, list: .favorites)
+        let saved = library.toggleSave(item, list: .favorites)
+        if saved { theme.successFeedback() }
+        favouriteNote = nil
+        guard accounts.isSignedIn("rule34video") else { return }
+        guard let videoID = Rule34VideoSource.videoID(from: post) else {
+            favouriteNote = "Saved on this device. This video's Rule34Video id could not be read, so your account list was not changed."
+            return
+        }
+        guard !favouritePending else { return }
+        favouritePending = true
+        defer { favouritePending = false }
+        do {
+            _ = try await Rule34VideoSource().setFavourite(videoID: videoID, add: saved, videoPageURL: post.pageURL)
+            favouriteNote = saved ? "Added to your Rule34Video favourites." : "Removed from your Rule34Video favourites."
+            await SourceAccountStore.shared.sync("rule34video")
+        } catch {
+            let current = library.isSaved(itemID: item.id, list: .favorites)
+            if current == saved {
+                _ = library.toggleSave(item, list: .favorites)
+            }
+            favouriteNote = "Rule34Video did not update that favourite. " + error.localizedDescription
+            _ = wasSaved
+        }
     }
 
     private func load(force: Bool) async {

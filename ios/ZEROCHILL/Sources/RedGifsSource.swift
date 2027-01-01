@@ -2,6 +2,7 @@ import Foundation
 
 /// Sort choices shown on RedGifs for its Trending feed.
 enum RedGifsOrder: String, CaseIterable, Identifiable {
+    case relevance = "score"
     case trending = "trending"
     case topWeek = "top7"
     case topMonth = "top28"
@@ -9,8 +10,15 @@ enum RedGifsOrder: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// Orders on home and listing pages.
+    static let feedOptions: [RedGifsOrder] = [.trending, .topWeek, .topMonth, .latest]
+
+    /// Orders on the site search page: Most Relevant first, then the feed orders.
+    static let searchOptions: [RedGifsOrder] = [.relevance, .trending, .topWeek, .topMonth, .latest]
+
     var title: String {
         switch self {
+        case .relevance: return "Most Relevant"
         case .trending: return "Trending"
         case .topWeek: return "Top This Week"
         case .topMonth: return "Top This Month"
@@ -20,6 +28,7 @@ enum RedGifsOrder: String, CaseIterable, Identifiable {
 
     var shortTitle: String {
         switch self {
+        case .relevance: return "Relevant"
         case .trending: return "Trending"
         case .topWeek: return "This Week"
         case .topMonth: return "This Month"
@@ -31,31 +40,39 @@ enum RedGifsOrder: String, CaseIterable, Identifiable {
 /// One RedGifs creator from search or following results.
 struct RedGifsUser: Identifiable, Hashable {
     let id: String
+    let username: String
     let name: String
     let followers: Int?
     let gifs: Int?
     let avatarURL: String?
     let description: String?
+    let verified: Bool
+    let studio: Bool
+    let following: Bool
 
     init?(json: [String: Any]) {
-        let rawName = (json["username"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? ""
-        guard !rawName.isEmpty else { return nil }
-        name = rawName
-        id = "redgifs|user|" + rawName.lowercased()
+        let rawUsername = ((json["username"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawDisplay = ((json["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = rawUsername.isEmpty ? rawDisplay : rawUsername
+        guard !fallback.isEmpty else { return nil }
+        username = fallback
+        name = rawDisplay.isEmpty ? fallback : rawDisplay
+        id = "redgifs|user|" + fallback.lowercased()
         followers = (json["followers"] as? NSNumber)?.intValue
         gifs = (json["gifs"] as? NSNumber)?.intValue
         avatarURL = (json["profileImageUrl"] as? String) ?? (json["profileImage"] as? String) ?? (json["avatar"] as? String)
         description = (json["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        verified = (json["verified"] as? Bool) ?? ((json["verified"] as? NSNumber)?.boolValue ?? false)
+        studio = (json["studio"] as? Bool) ?? false
+        following = ((json["following"] as? NSNumber)?.intValue ?? 0) > 0 || ((json["subscription"] as? NSNumber)?.intValue ?? 0) > 0
     }
 
     var creator: CreatorItem {
         CreatorItem(
             name: name,
-            handle: name,
+            handle: username,
             avatarURL: avatarURL,
-            pageURL: "https://www.redgifs.com/users/" + name,
+            pageURL: "https://www.redgifs.com/users/" + username,
             sourceID: "redgifs",
             sourceName: "RedGifs",
             mediaCount: gifs
@@ -75,11 +92,27 @@ struct RedGifsNiche: Identifiable, Hashable {
         let rawID = (json["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !rawID.isEmpty else { return nil }
         id = rawID
-        name = (json["name"] as? String) ?? rawID.replacingOccurrences(of: "-", with: " ").capitalized
+        let rawName = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        name = rawName.isEmpty ? rawID.replacingOccurrences(of: "-", with: " ").capitalized : rawName
         gifs = (json["gifs"] as? NSNumber)?.intValue
         subscribers = (json["subscribers"] as? NSNumber)?.intValue
         thumbnail = (json["thumbnail"] as? String) ?? (json["cover"] as? String)
     }
+}
+
+/// One tag row from RedGifs suggestions or trending tags.
+struct RedGifsTagStat: Identifiable, Hashable {
+    let name: String
+    let count: Int?
+
+    var id: String { name.lowercased() }
+}
+
+/// One saved search from the RedGifs search history.
+struct RedGifsSearchHistoryItem: Identifiable, Hashable {
+    let id: String
+    let value: String
+    let type: String
 }
 
 /// One page of RedGifs search results: GIFs plus matching creators, niches and tags.
@@ -89,6 +122,9 @@ struct RedGifsSearchResult {
     var niches: [RedGifsNiche]
     var tags: [String]
     var hasMore: Bool
+    var page: Int? = nil
+    var pages: Int? = nil
+    var total: Int? = nil
 }
 
 /// RedGifs adapter. Used by the Feed tab and by saved RedGifs items.
@@ -313,6 +349,9 @@ actor RedGifsService {
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(referer, forHTTPHeaderField: "Referer")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if body != nil {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         let (status, data) = try await perform(request)
         let object = (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])) ?? [:]
@@ -343,17 +382,17 @@ actor RedGifsService {
     }
 
     /// JSON that needs a RedGifs account token.
-    private func accountJSON(path: String) async throws -> Any {
+    private func accountJSON(path: String, method: String = "GET", body: Data? = nil) async throws -> Any {
         guard let token = await loggedInToken() else {
             throw SourceError.blocked("Sign in to RedGifs first.")
         }
-        var result = try await requestJSON(path: path, token: token)
+        var result = try await requestJSON(path: path, token: token, method: method, body: body)
         if result.status == 401 {
             userToken = nil
             guard let fresh = await loggedInToken() else {
                 throw SourceError.blocked("Sign in to RedGifs first.")
             }
-            result = try await requestJSON(path: path, token: fresh)
+            result = try await requestJSON(path: path, token: fresh, method: method, body: body)
         }
         guard result.status == 200 else { throw SourceError.http(result.status) }
         return result.object
@@ -361,12 +400,29 @@ actor RedGifsService {
 
     // MARK: - Feed and search
 
+    /// Free-type GIF search, matching the site's /search/gifs?query= page.
     func search(query: String, order: RedGifsOrder, page: Int, tag: String? = nil) async throws -> RedGifsSearchResult {
+        try await searchGifs(query: query, type: "g", order: order, page: page, count: 60, verified: false, tag: tag)
+    }
+
+    func searchGifs(
+        query: String,
+        type: String,
+        order: RedGifsOrder,
+        page: Int,
+        count: Int = 40,
+        verified: Bool = false,
+        tag: String? = nil
+    ) async throws -> RedGifsSearchResult {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let safePage = max(1, page)
-        var path = "gifs/search?type=g&order=\(order.rawValue)&count=60&page=\(safePage)"
+        let safeCount = max(1, min(count, 80))
+        var path = "gifs/search?type=\(type.urlEncoded)&order=\(order.rawValue)&count=\(safeCount)&page=\(safePage)"
         if !trimmed.isEmpty {
-            path += "&search_text=" + trimmed.urlEncoded
+            path += "&query=" + trimmed.urlEncoded
+        }
+        if verified {
+            path += "&verified=y"
         }
         if let tag = tag?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
             path += "&tags=" + tag.urlEncoded
@@ -377,9 +433,149 @@ actor RedGifsService {
         let users = (dict["users"] as? [[String: Any]] ?? []).compactMap { RedGifsUser(json: $0) }
         let niches = (dict["niches"] as? [[String: Any]] ?? []).compactMap { RedGifsNiche(json: $0) }
         let tags = (dict["tags"] as? [Any] ?? []).compactMap { $0 as? String }
+        let pages = (dict["pages"] as? NSNumber)?.intValue
+        let total = (dict["total"] as? NSNumber)?.intValue
+        let hasMore: Bool
+        if let pages = pages, pages > 0 {
+            hasMore = safePage < pages
+        } else {
+            hasMore = gifs.count >= safeCount
+        }
+        return RedGifsSearchResult(
+            gifs: gifs,
+            users: users,
+            niches: niches,
+            tags: tags,
+            hasMore: hasMore && !gifs.isEmpty,
+            page: (dict["page"] as? NSNumber)?.intValue ?? safePage,
+            pages: pages,
+            total: total
+        )
+    }
+
+    /// Creator search, matching the site's /search/creators page.
+    func searchCreators(
+        query: String,
+        order: String,
+        page: Int,
+        count: Int = 30,
+        verified: Bool = false
+    ) async throws -> (users: [RedGifsUser], hasMore: Bool) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safePage = max(1, page)
+        let safeCount = max(1, min(count, 60))
+        var path = "creators/search?order=\(order.urlEncoded)&page=\(safePage)&count=\(safeCount)"
+        if !trimmed.isEmpty {
+            path += "&query=" + trimmed.urlEncoded
+        }
+        if verified {
+            path += "&verified=y"
+        }
+        let object = try await publicJSON(path: path)
+        let dict = object as? [String: Any] ?? [:]
+        let rows = (dict["items"] as? [[String: Any]])
+            ?? (dict["users"] as? [[String: Any]])
+            ?? (dict["creators"] as? [[String: Any]])
+            ?? []
+        let items = rows.compactMap { RedGifsUser(json: $0) }
         let pages = (dict["pages"] as? NSNumber)?.intValue ?? 0
-        let hasMore = pages > 0 ? safePage < pages : gifs.count >= 60
-        return RedGifsSearchResult(gifs: gifs, users: users, niches: niches, tags: tags, hasMore: hasMore && !gifs.isEmpty)
+        let hasMore = pages > 0 ? safePage < pages : items.count >= safeCount
+        return (items, hasMore && !items.isEmpty)
+    }
+
+    /// Niche search, matching the site's /search/niches page.
+    func searchNiches(
+        query: String,
+        order: String,
+        page: Int,
+        count: Int = 30
+    ) async throws -> (niches: [RedGifsNiche], hasMore: Bool) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safePage = max(1, page)
+        let safeCount = max(1, min(count, 60))
+        var path = "niches/search?order=\(order.urlEncoded)&page=\(safePage)&count=\(safeCount)"
+        if !trimmed.isEmpty {
+            path += "&query=" + trimmed.urlEncoded
+        }
+        let object = try await publicJSON(path: path)
+        let dict = object as? [String: Any] ?? [:]
+        let rows = (dict["niches"] as? [[String: Any]]) ?? (dict["items"] as? [[String: Any]]) ?? []
+        let items = rows.compactMap { RedGifsNiche(json: $0) }
+        let pages = (dict["pages"] as? NSNumber)?.intValue ?? 0
+        let hasMore = pages > 0 ? safePage < pages : items.count >= safeCount
+        return (items, hasMore && !items.isEmpty)
+    }
+
+    /// Live tag suggestions from /v2/search/suggest?query=.
+    func suggestTags(query: String) async throws -> [RedGifsTagStat] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return [] }
+        let object = try await publicJSON(path: "search/suggest?query=" + trimmed.urlEncoded)
+        let rows = object as? [[String: Any]] ?? []
+        var result: [RedGifsTagStat] = []
+        var seen = Set<String>()
+        for row in rows {
+            let kind = (row["type"] as? String) ?? "tag"
+            guard kind == "tag" else { continue }
+            let text = ((row["text"] as? String) ?? (row["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, seen.insert(text.lowercased()).inserted else { continue }
+            let count = (row["gifs"] as? NSNumber)?.intValue ?? (row["count"] as? NSNumber)?.intValue
+            result.append(RedGifsTagStat(name: text, count: count))
+            if result.count >= 20 { break }
+        }
+        return result
+    }
+
+    /// Trending searches shown before typing on the site search screen.
+    func trendingTags() async throws -> [RedGifsTagStat] {
+        let object = try await publicJSON(path: "tags/trending")
+        let dict = object as? [String: Any] ?? [:]
+        let rows = dict["tags"] as? [[String: Any]] ?? []
+        var result: [RedGifsTagStat] = []
+        var seen = Set<String>()
+        for row in rows {
+            let name = ((row["name"] as? String) ?? (row["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, seen.insert(name.lowercased()).inserted else { continue }
+            let count = (row["count"] as? NSNumber)?.intValue ?? (row["gifs"] as? NSNumber)?.intValue
+            result.append(RedGifsTagStat(name: name, count: count))
+            if result.count >= 28 { break }
+        }
+        return result
+    }
+
+    /// Search history saved on the RedGifs account. Empty when signed out.
+    func searchHistory() async -> [RedGifsSearchHistoryItem] {
+        guard let object = try? await accountJSON(path: "search/user-history") else { return [] }
+        var rows: [[String: Any]] = []
+        if let list = object as? [[String: Any]] {
+            rows = list
+        } else if let dict = object as? [String: Any], let list = dict["items"] as? [[String: Any]] {
+            rows = list
+        } else if let dict = object as? [String: Any], let list = dict["history"] as? [[String: Any]] {
+            rows = list
+        }
+        var result: [RedGifsSearchHistoryItem] = []
+        var seen = Set<String>()
+        for row in rows {
+            let value = ((row["value"] as? String) ?? (row["query"] as? String) ?? (row["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty, seen.insert(value.lowercased()).inserted else { continue }
+            let type = (row["type"] as? String) ?? "free_type"
+            result.append(RedGifsSearchHistoryItem(id: type + "|" + value.lowercased(), value: value, type: type))
+            if result.count >= 12 { break }
+        }
+        return result
+    }
+
+    func addSearchHistory(value: String, type: String = "free_type") async {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let object: [String: Any] = ["type": type, "value": trimmed]
+        guard let body = try? JSONSerialization.data(withJSONObject: object) else { return }
+        _ = try? await accountJSON(path: "search/user-history", method: "POST", body: body)
+    }
+
+    func clearSearchHistory() async {
+        _ = try? await accountJSON(path: "search/user-history", method: "DELETE")
     }
 
     func feed(query: String, order: RedGifsOrder, page: Int) async throws -> (gifs: [[String: Any]], hasMore: Bool) {
@@ -416,7 +612,7 @@ actor RedGifsService {
     }
 
     func gif(id: String) async throws -> [String: Any] {
-        let object = try await publicJSON(path: "gifs/" + id.urlEncoded)
+        let object = try await publicJSON(path: "gifs/" + id.urlEncoded + "?views=yes&users=yes&niches=yes")
         if let dict = object as? [String: Any] {
             if let gif = dict["gif"] as? [String: Any] { return gif }
             return dict

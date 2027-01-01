@@ -340,7 +340,7 @@ struct RedGifsListingView: View {
         switch listing.kind {
         case .niche: return []
         case .creator: return [.latest, .topWeek]
-        case .tag, .search: return RedGifsOrder.allCases
+        case .tag, .search: return RedGifsOrder.feedOptions
         }
     }
 

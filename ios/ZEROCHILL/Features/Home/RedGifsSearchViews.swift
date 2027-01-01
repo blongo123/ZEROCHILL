@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// RedGifs search screen: search field, suggestions before searching and
-/// GIFs / Creators / Niches / Tags result tabs with sorting and a 2-column grid.
+/// RedGifs search screen, matching redgifs.com/search:
+/// empty state with recent history and Trending Searches, live suggestions in
+/// Niches / Creators / Tags / All tabs while typing, then the query results page
+/// with GIFs / Images / Creators / Niches tabs, Verified only and sort orders.
 @MainActor
 struct RedGifsSearchView: View {
     @EnvironmentObject private var theme: AppTheme
@@ -14,25 +16,47 @@ struct RedGifsSearchView: View {
         GridItem(.flexible(), spacing: 6)
     ]
 
+    private var queryBinding: Binding<String> {
+        Binding(
+            get: { store.query },
+            set: { next in store.queryChanged(next) }
+        )
+    }
+
+    private var trimmedQuery: String {
+        store.query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var recentValues: [String] {
+        var seen = Set<String>()
+        var list: [String] = []
+        for entry in store.history where seen.insert(entry.value.lowercased()).inserted {
+            list.append(entry.value)
+        }
+        for value in store.localRecent where seen.insert(value.lowercased()).inserted {
+            list.append(value)
+        }
+        return list
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             searchBar
-            if store.activeQuery.isEmpty {
-                suggestionsView
-            } else {
+            if store.isShowingResults {
                 resultsView
+            } else if trimmedQuery.isEmpty {
+                landingView
+            } else {
+                suggestionsView
             }
         }
         .background(RedGifsStyle.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .task {
-            await store.loadSuggestions()
+            await store.loadLanding()
             try? await Task.sleep(nanoseconds: 220_000_000)
-            searchFocused = true
-        }
-        .onChange(of: store.query) { _, newValue in
-            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !store.activeQuery.isEmpty {
-                Task { await store.clearSearch() }
+            if store.activeQuery.isEmpty {
+                searchFocused = true
             }
         }
     }
@@ -58,7 +82,7 @@ struct RedGifsSearchView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.85))
-                TextField("Search RedGIFs", text: $store.query)
+                TextField("Search RedGIFs...", text: queryBinding)
                     .font(.system(size: 15))
                     .foregroundStyle(.white)
                     .tint(RedGifsStyle.red)
@@ -72,7 +96,8 @@ struct RedGifsSearchView: View {
                     }
                 if !store.query.isEmpty {
                     Button {
-                        store.query = ""
+                        store.queryChanged("")
+                        searchFocused = true
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 15))
@@ -90,13 +115,16 @@ struct RedGifsSearchView: View {
                     .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
             )
 
-            Button("Cancel") {
-                theme.tapFeedback()
-                dismiss()
+            if store.isShowingResults {
+                Button("Cancel") {
+                    theme.tapFeedback()
+                    searchFocused = false
+                    store.queryChanged("")
+                }
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .buttonStyle(.plain)
             }
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(.white)
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 10)
         .padding(.top, 6)
@@ -104,158 +132,399 @@ struct RedGifsSearchView: View {
         .background(RedGifsStyle.background)
     }
 
-    // MARK: - Suggestions
+    // MARK: - Empty state (recent history + trending searches)
 
-    private var suggestionsView: some View {
+    private var landingView: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if !store.recentSearches.isEmpty {
-                    HStack {
-                        Text("Recent searches")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.white)
-                        Spacer(minLength: 0)
-                        Button("Clear") {
-                            theme.tapFeedback()
-                            store.clearRecent()
-                        }
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(RedGifsStyle.textMuted)
-                        .buttonStyle(.plain)
-                    }
-                    FlowLayout(spacing: 8, lineSpacing: 8) {
-                        ForEach(store.recentSearches, id: \.self) { text in
-                            Button {
+            VStack(alignment: .leading, spacing: 20) {
+                if !recentValues.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Recent searches")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.white)
+                            Spacer(minLength: 0)
+                            Button("Clear") {
                                 theme.tapFeedback()
-                                searchFocused = false
-                                Task { await store.search(for: text) }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "clock")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(RedGifsStyle.textMuted)
-                                    Text(text)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(.white.opacity(0.92))
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                store.clearRecent()
                             }
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(RedGifsStyle.textMuted)
                             .buttonStyle(.plain)
                         }
-                    }
-                }
-
-                if store.isLoadingSuggestions && store.trendingTags.isEmpty && store.suggestedNiches.isEmpty {
-                    HStack {
-                        Spacer()
-                        ProgressView().tint(.white)
-                        Spacer()
-                    }
-                    .padding(.top, 30)
-                }
-
-                if !store.trendingTags.isEmpty {
-                    Text("Popular searches")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
-                    FlowLayout(spacing: 8, lineSpacing: 8) {
-                        ForEach(Array(store.trendingTags.prefix(28)), id: \.self) { tag in
-                            Button {
-                                theme.tapFeedback()
-                                searchFocused = false
-                                Task { await store.search(for: tag) }
-                            } label: {
-                                Text(tag)
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(.white.opacity(0.92))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                if !store.suggestedNiches.isEmpty {
-                    Text("Niches")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 12) {
-                            ForEach(store.suggestedNiches) { niche in
-                                NavigationLink(value: RedGifsRoute.listing(
-                                    RedGifsListing(title: niche.name, subtitle: RedGifsFormat.nicheMeta(niche), kind: .niche(niche.id))
-                                )) {
-                                    VStack(spacing: 6) {
-                                        RemoteImage(url: URL(string: niche.thumbnail ?? ""), headers: RedGifsStyle.imageHeaders)
-                                            .frame(width: 76, height: 76)
-                                            .clipShape(Circle())
-                                            .background(RedGifsStyle.card)
-                                            .overlay(Circle().strokeBorder(RedGifsStyle.red.opacity(0.55), lineWidth: 1.2))
-                                        Text(niche.name)
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(.white.opacity(0.9))
-                                            .lineLimit(2)
-                                            .multilineTextAlignment(.center)
-                                            .frame(width: 86)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .simultaneousGesture(TapGesture().onEnded { searchFocused = false })
+                        VStack(spacing: 0) {
+                            ForEach(recentValues, id: \.self) { value in
+                                recentRow(value)
                             }
                         }
-                        .padding(.vertical, 2)
+                        .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Trending Searches")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.white)
+                    if store.isLoadingLanding && store.trendingTags.isEmpty {
+                        HStack {
+                            Spacer()
+                            ProgressView().tint(.white)
+                            Spacer()
+                        }
+                        .padding(.vertical, 24)
+                    } else if store.trendingTags.isEmpty {
+                        Text("Trending searches did not load. Type a word above to search RedGIFs.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(RedGifsStyle.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(store.trendingTags) { tag in
+                                trendingRow(tag)
+                            }
+                        }
+                        .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                 }
             }
             .padding(.horizontal, 12)
             .padding(.top, 6)
-            .padding(.bottom, 24)
+            .padding(.bottom, 26)
         }
         .scrollIndicators(.hidden)
+    }
+
+    private func recentRow(_ value: String) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                theme.tapFeedback()
+                searchFocused = false
+                Task { await store.search(for: value) }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(RedGifsStyle.textMuted)
+                    Text(value)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.94))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                store.queryChanged(value)
+                searchFocused = true
+            } label: {
+                Image(systemName: "arrow.up.left")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(RedGifsStyle.textMuted)
+                    .frame(width: 34, height: 40)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Use search " + value)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 46)
+    }
+
+    private func trendingRow(_ tag: RedGifsTagStat) -> some View {
+        Button {
+            theme.tapFeedback()
+            searchFocused = false
+            Task { await store.search(for: tag.name) }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(RedGifsStyle.red)
+                Text(tag.name)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if let count = tag.count {
+                    Text(RedGifsFormat.count(count) + " GIFs")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(RedGifsStyle.textMuted)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Live suggestions while typing
+
+    private var suggestionsView: some View {
+        VStack(spacing: 0) {
+            freeTextRow
+            suggestionTabs
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if trimmedQuery.count < 2 {
+                        Text("Keep typing to see niches, creators and tags.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(RedGifsStyle.textMuted)
+                            .padding(.top, 10)
+                    } else if store.isLoadingSuggestions && !hasAnySuggestion {
+                        HStack {
+                            Spacer()
+                            ProgressView().tint(.white)
+                            Spacer()
+                        }
+                        .padding(.top, 30)
+                    } else if !hasAnySuggestion {
+                        Text("No suggestions for “" + trimmedQuery + "”. Press search to look for GIFs.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(RedGifsStyle.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 10)
+                    } else {
+                        suggestionsContent
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 12)
+                .padding(.bottom, 26)
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    private var hasAnySuggestion: Bool {
+        !store.suggestedNiches.isEmpty || !store.suggestedCreators.isEmpty || !store.suggestedTags.isEmpty
+    }
+
+    private var freeTextRow: some View {
+        Button {
+            theme.tapFeedback()
+            searchFocused = false
+            Task { await store.submitSearch() }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(RedGifsStyle.red)
+                Text("Search for “" + trimmedQuery + "”")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.left")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(RedGifsStyle.textMuted)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 46)
+            .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .padding(.top, 2)
+    }
+
+    private var suggestionTabs: some View {
+        HStack(spacing: 0) {
+            ForEach(RedGifsSearchStore.SuggestionTab.allCases) { tab in
+                Button {
+                    theme.tapFeedback()
+                    store.suggestionTab = tab
+                } label: {
+                    VStack(spacing: 6) {
+                        Text(tab.title)
+                            .font(.system(size: 13, weight: store.suggestionTab == tab ? .bold : .medium))
+                            .foregroundStyle(store.suggestionTab == tab ? .white : .white.opacity(0.68))
+                        Rectangle()
+                            .fill(store.suggestionTab == tab ? RedGifsStyle.red : Color.clear)
+                            .frame(height: 2)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 8)
+        .background(RedGifsStyle.background)
+    }
+
+    @ViewBuilder
+    private var suggestionsContent: some View {
+        switch store.suggestionTab {
+        case .niches:
+            suggestionSection(title: "Niches", seeMore: .niches, isEmpty: store.suggestedNiches.isEmpty) {
+                ForEach(store.suggestedNiches) { niche in
+                    NavigationLink(value: RedGifsRoute.listing(
+                        RedGifsListing(title: niche.name, subtitle: RedGifsFormat.nicheMeta(niche), kind: .niche(niche.id))
+                    )) {
+                        RedGifsNicheRow(niche: niche)
+                    }
+                    .buttonStyle(.plain)
+                    .simultaneousGesture(TapGesture().onEnded { searchFocused = false })
+                }
+            }
+        case .creators:
+            suggestionSection(title: "Creators", seeMore: .creators, isEmpty: store.suggestedCreators.isEmpty) {
+                ForEach(store.suggestedCreators) { user in
+                    RedGifsCreatorRow(user: user)
+                        .simultaneousGesture(TapGesture().onEnded { searchFocused = false })
+                }
+            }
+        case .tags:
+            suggestionSection(title: "Tags", seeMore: .tags, isEmpty: store.suggestedTags.isEmpty) {
+                VStack(spacing: 0) {
+                    ForEach(store.suggestedTags) { tag in
+                        tagRow(tag)
+                    }
+                }
+                .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+        case .all:
+            VStack(alignment: .leading, spacing: 16) {
+                if !store.suggestedNiches.isEmpty {
+                    suggestionSection(title: "Niches", seeMore: .niches, isEmpty: false) {
+                        ForEach(store.suggestedNiches) { niche in
+                            NavigationLink(value: RedGifsRoute.listing(
+                                RedGifsListing(title: niche.name, subtitle: RedGifsFormat.nicheMeta(niche), kind: .niche(niche.id))
+                            )) {
+                                RedGifsNicheRow(niche: niche)
+                            }
+                            .buttonStyle(.plain)
+                            .simultaneousGesture(TapGesture().onEnded { searchFocused = false })
+                        }
+                    }
+                }
+                if !store.suggestedCreators.isEmpty {
+                    suggestionSection(title: "Creators", seeMore: .creators, isEmpty: false) {
+                        ForEach(store.suggestedCreators) { user in
+                            RedGifsCreatorRow(user: user)
+                                .simultaneousGesture(TapGesture().onEnded { searchFocused = false })
+                        }
+                    }
+                }
+                if !store.suggestedTags.isEmpty {
+                    suggestionSection(title: "Tags", seeMore: .tags, isEmpty: false) {
+                        VStack(spacing: 0) {
+                            ForEach(store.suggestedTags) { tag in
+                                tagRow(tag)
+                            }
+                        }
+                        .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }
+            }
+        }
+    }
+
+    private func suggestionSection<Content: View>(
+        title: String,
+        seeMore tab: RedGifsSearchStore.SuggestionTab,
+        isEmpty: Bool,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 0)
+                if !isEmpty {
+                    Button("See more " + title) {
+                        theme.tapFeedback()
+                        searchFocused = false
+                        Task { await store.seeMore(tab) }
+                    }
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(RedGifsStyle.red)
+                    .buttonStyle(.plain)
+                }
+            }
+            if isEmpty {
+                Text("No " + title.lowercased() + " matched “" + trimmedQuery + "”.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(RedGifsStyle.textMuted)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    content()
+                }
+            }
+        }
+    }
+
+    private func tagRow(_ tag: RedGifsTagStat) -> some View {
+        Button {
+            theme.tapFeedback()
+            searchFocused = false
+            Task { await store.search(for: tag.name) }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "number")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(RedGifsStyle.red)
+                Text(tag.name)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if let count = tag.count {
+                    Text(RedGifsFormat.count(count) + " GIFs")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(RedGifsStyle.textMuted)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Results
 
     private var resultsView: some View {
         VStack(spacing: 0) {
-            searchTabs
-            if store.searchTab == .gifs {
-                orderBar
-            }
+            Text(store.activeQuery + " Porn GIFs and Pics")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.top, 4)
+                .padding(.bottom, 6)
+            topicTabs
+            controlsRow
             ScrollView {
                 resultsContent
-                    .padding(.horizontal, store.searchTab == .gifs ? 8 : 12)
+                    .padding(.horizontal, 8)
                     .padding(.top, 10)
-                    .padding(.bottom, 24)
+                    .padding(.bottom, 26)
             }
             .scrollIndicators(.hidden)
         }
     }
 
-    private var searchTabs: some View {
+    private var topicTabs: some View {
         HStack(spacing: 0) {
-            ForEach(RedGifsSearchStore.SearchTab.allCases) { tab in
+            ForEach(RedGifsSearchStore.SearchTopic.allCases) { item in
                 Button {
                     theme.tapFeedback()
-                    store.selectTab(tab)
+                    Task { await store.selectTopic(item) }
                 } label: {
                     VStack(spacing: 6) {
-                        HStack(spacing: 4) {
-                            Text(tab.title)
-                                .font(.system(size: 13, weight: store.searchTab == tab ? .bold : .medium))
-                                .foregroundStyle(store.searchTab == tab ? .white : .white.opacity(0.68))
-                            if store.searchTab == tab {
-                                Text(tabCount(tab))
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(RedGifsStyle.textMuted)
-                            }
-                        }
+                        Text(item.title)
+                            .font(.system(size: 13, weight: store.topic == item ? .bold : .medium))
+                            .foregroundStyle(store.topic == item ? .white : .white.opacity(0.68))
                         Rectangle()
-                            .fill(store.searchTab == tab ? RedGifsStyle.red : Color.clear)
+                            .fill(store.topic == item ? RedGifsStyle.red : Color.clear)
                             .frame(height: 2)
                     }
                     .frame(maxWidth: .infinity)
@@ -268,54 +537,75 @@ struct RedGifsSearchView: View {
         .background(RedGifsStyle.background)
     }
 
-    private func tabCount(_ tab: RedGifsSearchStore.SearchTab) -> String {
-        switch tab {
-        case .gifs: return "\(store.items.count)"
-        case .creators: return "\(store.creators.count)"
-        case .niches: return "\(store.niches.count)"
-        case .tags: return "\(store.tags.count)"
-        }
-    }
-
-    private var orderBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 18) {
-                ForEach(RedGifsOrder.allCases) { option in
-                    Button {
-                        theme.tapFeedback()
-                        Task { await store.setOrder(option) }
-                    } label: {
-                        VStack(spacing: 4) {
-                            Text(option.title)
-                                .font(.system(size: 12, weight: store.order == option ? .bold : .medium))
-                                .foregroundStyle(store.order == option ? .white : RedGifsStyle.textMuted)
-                            Rectangle()
-                                .fill(store.order == option ? RedGifsStyle.red : Color.clear)
-                                .frame(height: 2)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
+    private var controlsRow: some View {
+        HStack(spacing: 12) {
+            if store.topic == .gifs || store.topic == .images || store.topic == .creators {
+                Button {
+                    theme.tapFeedback()
+                    Task { await store.setVerified(!store.verifiedOnly) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: store.verifiedOnly ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(store.verifiedOnly ? RedGifsStyle.red : RedGifsStyle.textMuted)
+                        Text("Verified only")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.9))
                     }
-                    .buttonStyle(.plain)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 2)
+            Spacer(minLength: 0)
+            Menu {
+                ForEach(store.orderOptions) { option in
+                    Button(store.order == option ? "✓ " + option.title : option.title) {
+                        Task { await store.setOrder(option) }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(store.order.title)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(RedGifsStyle.textMuted)
+                }
+                .padding(.horizontal, 11)
+                .frame(height: 34)
+                .background(RedGifsStyle.card, in: Capsule(style: .continuous))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+                )
+            }
+            .accessibilityLabel("Sort by " + store.order.title)
         }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 2)
         .background(RedGifsStyle.background)
     }
 
     @ViewBuilder
     private var resultsContent: some View {
-        switch store.searchTab {
-        case .gifs:
+        switch store.topic {
+        case .gifs, .images:
             gifResults
         case .creators:
             creatorResults
         case .niches:
             nicheResults
-        case .tags:
-            tagResults
+        }
+    }
+
+    private var resultsEmptyTitle: String {
+        switch store.topic {
+        case .images: return "No images found"
+        case .gifs: return "No GIFs found"
+        case .creators: return "No creators found"
+        case .niches: return "No niches found"
         }
     }
 
@@ -326,7 +616,7 @@ struct RedGifsSearchView: View {
         } else if store.items.isEmpty, let error = store.errorMessage {
             messageView(icon: "wifi.exclamationmark", title: "Search failed", message: error, retry: true)
         } else if store.items.isEmpty {
-            messageView(icon: "magnifyingglass", title: "No GIFs found", message: "Try another search or check the spelling.", retry: false)
+            messageView(icon: "magnifyingglass", title: resultsEmptyTitle, message: "Try another search or change the sort.", retry: false)
         } else {
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(store.items) { item in
@@ -356,8 +646,10 @@ struct RedGifsSearchView: View {
     private var creatorResults: some View {
         if store.isLoading && store.creators.isEmpty {
             loadingView("Searching creators…")
+        } else if store.creators.isEmpty, let error = store.errorMessage {
+            messageView(icon: "wifi.exclamationmark", title: "Search failed", message: error, retry: true)
         } else if store.creators.isEmpty {
-            messageView(icon: "person.2", title: "No creators found", message: "Try another name on RedGifs.", retry: false)
+            messageView(icon: "person.2", title: resultsEmptyTitle, message: "Try another name on RedGifs.", retry: false)
         } else {
             LazyVStack(spacing: 8) {
                 ForEach(store.creators) { user in
@@ -384,8 +676,10 @@ struct RedGifsSearchView: View {
     private var nicheResults: some View {
         if store.isLoading && store.niches.isEmpty {
             loadingView("Searching niches…")
+        } else if store.niches.isEmpty, let error = store.errorMessage {
+            messageView(icon: "wifi.exclamationmark", title: "Search failed", message: error, retry: true)
         } else if store.niches.isEmpty {
-            messageView(icon: "square.grid.2x2", title: "No niches found", message: "Try another word on RedGifs.", retry: false)
+            messageView(icon: "square.grid.2x2", title: resultsEmptyTitle, message: "Try another word on RedGifs.", retry: false)
         } else {
             LazyVStack(spacing: 8) {
                 ForEach(store.niches) { niche in
@@ -409,31 +703,6 @@ struct RedGifsSearchView: View {
                     Spacer()
                 }
                 .padding(.vertical, 12)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var tagResults: some View {
-        if store.isLoading && store.tags.isEmpty {
-            loadingView("Searching tags…")
-        } else if store.tags.isEmpty {
-            messageView(icon: "number", title: "No tags found", message: "Try another word on RedGifs.", retry: false)
-        } else {
-            FlowLayout(spacing: 8, lineSpacing: 8) {
-                ForEach(store.tags, id: \.self) { tag in
-                    NavigationLink(value: RedGifsRoute.listing(
-                        RedGifsListing(title: tag, subtitle: "Tag", kind: .tag(tag))
-                    )) {
-                        Text(tag)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
             }
         }
     }

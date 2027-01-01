@@ -3,6 +3,7 @@ import SwiftSoup
 
 /// Sort choices for the R34V tab. These match the Rule34Video site filter list.
 enum Rule34Sort: String, CaseIterable, Identifiable, Hashable {
+    case relevance
     case latest
     case popular
     case top
@@ -11,8 +12,15 @@ enum Rule34Sort: String, CaseIterable, Identifiable, Hashable {
 
     var id: String { rawValue }
 
+    /// Sorts shown on home, category, artist, tag and favourites lists.
+    static let browseCases: [Rule34Sort] = [.latest, .popular, .top, .longest, .random]
+
+    /// Sorts shown on the site search page, including Most relevant.
+    static let searchCases: [Rule34Sort] = [.relevance, .latest, .popular, .top, .longest, .random]
+
     var title: String {
         switch self {
+        case .relevance: return "Most relevant"
         case .latest: return "Newest"
         case .popular: return "Most Viewed"
         case .top: return "Top Rated"
@@ -24,6 +32,7 @@ enum Rule34Sort: String, CaseIterable, Identifiable, Hashable {
     /// Sort button label, like the site's "NEWEST" button.
     var buttonTitle: String {
         switch self {
+        case .relevance: return "Most relevant"
         case .latest: return "Newest"
         case .popular: return "Most viewed"
         case .top: return "Top rated"
@@ -35,6 +44,7 @@ enum Rule34Sort: String, CaseIterable, Identifiable, Hashable {
     /// Value used by the site's ?sort_by= query parameter.
     var queryValue: String {
         switch self {
+        case .relevance: return ""
         case .latest: return "post_date"
         case .popular: return "video_viewed"
         case .top: return "rating"
@@ -45,7 +55,7 @@ enum Rule34Sort: String, CaseIterable, Identifiable, Hashable {
 
     var path: String {
         switch self {
-        case .latest, .longest, .random: return "latest-updates"
+        case .relevance, .latest, .longest, .random: return "latest-updates"
         case .popular: return "most-popular"
         case .top: return "top-rated"
         }
@@ -118,6 +128,23 @@ struct Rule34SearchLanding {
     var topArtists: [Rule34LandingArtist] = []
 }
 
+/// One live search suggestion from the Rule34Video header search.
+struct Rule34Suggestion: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let total: Int?
+    let slug: String
+}
+
+/// Tags, categories and artists that match typed search text.
+struct Rule34Suggestions {
+    var tags: [Rule34Suggestion] = []
+    var categories: [Rule34Suggestion] = []
+    var artists: [Rule34Suggestion] = []
+
+    var isEmpty: Bool { tags.isEmpty && categories.isEmpty && artists.isEmpty }
+}
+
 /// Rule34Video (rule34video.com) adapter. Reads the public HTML pages for
 /// listings, search, categories, artists, tags, video pages and stream URLs.
 /// Used only by the R34V tab and by saved items; it is not part of Spotlight or OnlyFap.
@@ -128,8 +155,9 @@ final class Rule34VideoSource: SourceAdapter {
     var isEnabled: Bool { true }
     var capabilities: SourceCapabilities { SourceCapabilities() }
 
+    static let userAgent = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36"
     private let base = "https://rule34video.com"
-    private let userAgent = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36"
+    private let userAgent = Rule34VideoSource.userAgent
     private let client = HTTPClient.shared
 
     var imageHeaders: [String: String] {
@@ -167,19 +195,239 @@ final class Rule34VideoSource: SourceAdapter {
         return Rule34VideoSource.parsePageInfo(from: result.html, page: safePage, posts: posts)
     }
 
-    func searchVideos(query: String, page: Int, sort: Rule34Sort = .latest) async throws -> MediaPostPage {
+    func searchVideos(query: String, page: Int, sort: Rule34Sort = .relevance) async throws -> MediaPostPage {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return MediaPostPage.empty() }
         let safePage = max(1, page)
         let slug = trimmed.split(whereSeparator: { $0.isWhitespace }).joined(separator: "-").urlEncoded
         let suffix = safePage <= 1 ? "" : "\(safePage)/"
         var url = base + "/search/" + slug + "/" + suffix
-        if sort != .latest {
+        if sort != .relevance {
             url += "?sort_by=" + sort.queryValue
         }
         let result = try await fetchHTML(url)
         let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
         return Rule34VideoSource.parsePageInfo(from: result.html, page: safePage, posts: posts)
+    }
+
+    // MARK: - Account pages and actions
+
+    /// Numeric Rule34Video video id from a post id or /video/ link.
+    static func videoID(from post: MediaPost) -> String? {
+        let prefix = "rule34video|post|"
+        if post.id.hasPrefix(prefix) {
+            let raw = String(post.id.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !raw.isEmpty { return raw }
+        }
+        if let raw = post.pageURL, let range = raw.range(of: "/video/") {
+            let rest = raw[range.upperBound...]
+            var digits = ""
+            for character in rest {
+                if character.isNumber { digits.append(character) } else { break }
+            }
+            if !digits.isEmpty { return digits }
+        }
+        if let media = post.primaryMedia, let page = media.pageURL, let range = page.range(of: "/video/") {
+            let rest = page[range.upperBound...]
+            var digits = ""
+            for character in rest {
+                if character.isNumber { digits.append(character) } else { break }
+            }
+            if !digits.isEmpty { return digits }
+        }
+        return nil
+    }
+
+    /// Reads the signed-in member id from a Rule34Video member page.
+    static func parseMemberID(from html: String) -> String? {
+        Regex.firstMatch("/members/([0-9]+)", in: html) ?? Regex.firstMatch("rule34video\\.com/members/([0-9]+)", in: html)
+    }
+
+    /// Reads the member name, avatar and page from a member profile page.
+    static func parseProfile(from html: String, baseURL: String, memberID: String) -> SourceAccountProfile? {
+        guard let doc = HTML.document(html, baseURL: baseURL), let base = URL(string: baseURL) else { return nil }
+        var username = ""
+        let nameEl = HTML.first(doc, "#rdp-name") ?? HTML.first(doc, "h1")
+        username = HTML.text(nameEl).trimmingCharacters(in: .whitespacesAndNewlines)
+        if username.isEmpty {
+            let title = HTML.text(HTML.first(doc, "title"))
+            let lower = title.lowercased()
+            if let range = lower.range(of: "'s page") {
+                username = String(title[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        guard !username.isEmpty || HTML.first(doc, "#rdp-name") != nil else { return nil }
+        if username.isEmpty { username = "R34V member " + memberID }
+        var avatar: String?
+        if let hero = HTML.first(doc, "section.ma-hero") ?? HTML.first(doc, ".ma-hero") {
+            avatar = HTML.absURL(HTML.first(hero, "img"), "src", base: base)
+        }
+        if avatar == nil {
+            let og = HTML.first(doc, "meta[property=\"og:image\"]")
+            let raw = HTML.attr(og, "content")
+            if !raw.isEmpty { avatar = normalizeURL(raw, base: base) }
+        }
+        var pageURL = baseURL
+        if let url = URL(string: baseURL) {
+            let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+            if parts.count >= 2, parts[0] == "members" {
+                pageURL = "https://rule34video.com/members/\(memberID)/"
+            } else {
+                pageURL = "https://rule34video.com/members/\(memberID)/"
+            }
+        }
+        return SourceAccountProfile(
+            sourceID: "rule34video",
+            memberID: memberID,
+            username: username,
+            avatarURL: avatar,
+            pageURL: pageURL,
+            favoritesCount: nil,
+            subscriptionsCount: nil,
+            updatedAt: Date().timeIntervalSince1970
+        )
+    }
+
+    /// Request headers with the saved Rule34Video account cookies.
+    private func accountHeaders(cookie: String, referer: String? = nil) -> [String: String] {
+        var headers = requestHeaders()
+        headers["Cookie"] = cookie
+        headers["Origin"] = base
+        headers["X-Requested-With"] = "XMLHttpRequest"
+        if let referer = referer, !referer.isEmpty {
+            headers["Referer"] = referer
+        }
+        return headers
+    }
+
+    private func accountCookie() async -> String {
+        await SourceAccountStore.shared.cookieHeader(forSourceID: "rule34video")
+    }
+
+    private func accountFetchHTML(_ urlString: String) async throws -> (html: String, finalURL: URL) {
+        let cookie = await accountCookie()
+        guard !cookie.isEmpty else { throw SourceError.blocked("Sign in to R34V first.") }
+        guard let url = URL(string: urlString) else { throw SourceError.parsing("Rule34Video link") }
+        let result = try await client.fetchText(url, headers: accountHeaders(cookie: cookie), timeout: 20, retries: 1)
+        let lower = result.finalURL.absoluteString.lowercased()
+        if lower.contains("login") || result.text.contains("id=\"login_pass\"") {
+            throw SourceError.blocked("Sign in to R34V first.")
+        }
+        return (result.text, result.finalURL)
+    }
+
+    /// Signed-in favourites list at /my/favourites/videos/ with sorting and paging.
+    func accountFavourites(page: Int, sort: Rule34Sort = .latest) async throws -> MediaPostPage {
+        let safePage = max(1, page)
+        let suffix = safePage <= 1 ? "" : "?page=\(safePage)"
+        var url = base + "/my/favourites/videos/" + suffix
+        if sort != .relevance, sort != .latest {
+            url += (suffix.isEmpty ? "?" : "&") + "sort_by=" + sort.queryValue
+        }
+        let result = try await accountFetchHTML(url)
+        let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
+        let info = Rule34VideoSource.parsePageInfo(from: result.html, page: safePage, posts: posts)
+        let hasMore = info.hasMore || (info.totalPages == nil && posts.count >= 20)
+        return MediaPostPage(posts: posts, hasMore: hasMore && !posts.isEmpty, total: info.total, totalPages: info.totalPages, notice: info.notice)
+    }
+
+    /// The signed-in For you page. Logged out it returns the site's popular this week list.
+    func accountForYou(page: Int = 1) async throws -> MediaPostPage {
+        let safePage = max(1, page)
+        var url = base + "/for-you/"
+        if safePage > 1 { url += "?page=\(safePage)" }
+        let result: (html: String, finalURL: URL)
+        let cookie = await accountCookie()
+        if cookie.isEmpty {
+            let fetched = try await fetchHTML(url)
+            result = (fetched.html, fetched.finalURL)
+        } else {
+            result = try await accountFetchHTML(url)
+        }
+        let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
+        let info = Rule34VideoSource.parsePageInfo(from: result.html, page: safePage, posts: posts)
+        return MediaPostPage(posts: posts, hasMore: info.hasMore && !posts.isEmpty, total: info.total, totalPages: info.totalPages, notice: info.notice)
+    }
+
+    /// Adds or removes one video from the signed-in Rule34Video favourites list.
+    func setFavourite(videoID: String, add: Bool, videoPageURL: String? = nil) async throws -> Bool {
+        let cookie = await accountCookie()
+        guard !cookie.isEmpty else { throw SourceError.blocked("Sign in to R34V first.") }
+        let action = add ? "add_to_favourites" : "delete_from_favourites"
+        var candidates: [String] = []
+        candidates.append(base + "/my/?mode=async&format=json&action=\(action)&fav_type=0&video_id=\(videoID.urlEncoded)")
+        if let raw = videoPageURL, let url = URL(string: raw) {
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let query = "mode=async&format=json&action=\(action)&fav_type=0&video_id=\(videoID.urlEncoded)"
+            let existing = components?.query ?? ""
+            components?.query = existing.isEmpty ? query : existing + "&" + query
+            if let built = components?.url?.absoluteString { candidates.append(built) }
+        }
+        var lastError: Error = SourceError.parsing("Rule34Video favourite")
+        for urlString in candidates {
+            guard let url = URL(string: urlString) else { continue }
+            do {
+                let response = try await client.fetch(
+                    url,
+                    headers: accountHeaders(cookie: cookie, referer: videoPageURL),
+                    method: "GET",
+                    timeout: 20,
+                    retries: 0
+                )
+                if let object = response.jsonObject as? [String: Any] {
+                    if let status = object["status"] as? String {
+                        if status == "success" { return true }
+                        lastError = SourceError.parsing("Rule34Video favourite") 
+                    } else if object["errors"] == nil {
+                        return true
+                    }
+                } else if response.statusCode == 200 {
+                    return true
+                }
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    /// Live suggestions for the Rule34Video search bar.
+    func searchSuggestions(query: String) async throws -> Rule34Suggestions {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return Rule34Suggestions() }
+        let encoded = trimmed.urlEncoded
+        async let tagsTask = suggestionList(endpoint: "tags_json.php", query: encoded)
+        async let categoriesTask = suggestionList(endpoint: "categories_json.php", query: encoded)
+        async let modelsTask = suggestionList(endpoint: "models_json.php", query: encoded)
+        var result = Rule34Suggestions()
+        result.tags = (try? await tagsTask) ?? []
+        result.categories = (try? await categoriesTask) ?? []
+        result.artists = (try? await modelsTask) ?? []
+        return result
+    }
+
+    private func suggestionList(endpoint: String, query: String) async throws -> [Rule34Suggestion] {
+        let urlString = base + "/" + endpoint + "?q=\(query)&advanced_search=true"
+        guard let url = URL(string: urlString) else { return [] }
+        var headers = requestHeaders()
+        headers["X-Requested-With"] = "XMLHttpRequest"
+        headers["Accept"] = "application/json"
+        let response = try await client.fetch(url, headers: headers, timeout: 15, retries: 0)
+        guard let root = response.jsonObject as? [String: Any], let items = root["items"] as? [[String: Any]] else { return [] }
+        var result: [Rule34Suggestion] = []
+        var seen = Set<String>()
+        for row in items {
+            let title = (row["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !title.isEmpty else { continue }
+            let rawID = (row["id"] as? NSNumber)?.stringValue ?? (row["id"] as? String) ?? title
+            let key = rawID + "|" + title.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            let slug = (row["dir"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? title.lowercased().replacingOccurrences(of: " ", with: "-")
+            let total = (row["total"] as? NSNumber)?.intValue ?? Int((row["total"] as? String) ?? "")
+            result.append(Rule34Suggestion(id: key, title: title, total: total, slug: slug))
+            if result.count >= 8 { break }
+        }
+        return result
     }
 
     func categoryVideos(slug: String, page: Int, sort: Rule34Sort = .latest) async throws -> MediaPostPage {
