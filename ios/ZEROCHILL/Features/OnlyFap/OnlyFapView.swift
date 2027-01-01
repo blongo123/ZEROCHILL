@@ -211,7 +211,7 @@ struct OnlyFapTab: View {
                                     .font(theme.font(size: 15, weight: .semibold))
                                     .foregroundStyle(theme.palette.textPrimary)
                                     .lineLimit(1)
-                                Text(creator.sourceName)
+                                Text(creator.sourceNames.joined(separator: " · "))
                                     .font(theme.font(size: 12))
                                     .foregroundStyle(theme.palette.textMuted)
                             }

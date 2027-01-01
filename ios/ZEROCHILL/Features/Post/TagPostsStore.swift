@@ -107,12 +107,14 @@ final class TagPostsStore: ObservableObject {
                 if !result.hasMore || result.posts.isEmpty { break }
                 number += 1
             }
+            let enriched = await adapter.enrichPosts(collected)
+            let unique = PostIdentity.deduplicated(enriched)
             let filtered: [MediaPost]
             if serverHandles {
-                filtered = collected
+                filtered = unique
             } else {
                 let matchRequest = PostRequest(tag: tag)
-                filtered = collected.filter {
+                filtered = unique.filter {
                     PostQuery.matches($0, request: matchRequest, serverTagsHandled: false)
                 }
             }

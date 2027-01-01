@@ -109,6 +109,7 @@ struct MediaItem: Identifiable, Hashable, Codable {
 struct CreatorSource: Hashable, Codable {
     var id: String
     var name: String
+    var handle: String?
     var avatarURL: String?
     var pageURL: String
     var sourceID: String
@@ -118,6 +119,7 @@ struct CreatorSource: Hashable, Codable {
     init(
         id: String,
         name: String,
+        handle: String? = nil,
         avatarURL: String? = nil,
         pageURL: String,
         sourceID: String,
@@ -126,6 +128,7 @@ struct CreatorSource: Hashable, Codable {
     ) {
         self.id = id
         self.name = name
+        self.handle = handle
         self.avatarURL = avatarURL
         self.pageURL = pageURL
         self.sourceID = sourceID
@@ -137,6 +140,8 @@ struct CreatorSource: Hashable, Codable {
 struct CreatorItem: Identifiable, Hashable, Codable {
     let id: String
     var name: String
+    /// Username or handle used to find the same creator on other sources.
+    var handle: String?
     var avatarURL: String?
     var pageURL: String
     var sourceID: String
@@ -152,6 +157,7 @@ struct CreatorItem: Identifiable, Hashable, Codable {
     init(
         id: String? = nil,
         name: String,
+        handle: String? = nil,
         avatarURL: String? = nil,
         pageURL: String,
         sourceID: String,
@@ -165,6 +171,7 @@ struct CreatorItem: Identifiable, Hashable, Codable {
     ) {
         self.id = id ?? "\(sourceID)|creator|\(pageURL)"
         self.name = name
+        self.handle = handle
         self.avatarURL = avatarURL
         self.pageURL = pageURL
         self.sourceID = sourceID
@@ -182,6 +189,7 @@ struct CreatorItem: Identifiable, Hashable, Codable {
         var list = [CreatorSource(
             id: id,
             name: name,
+            handle: handle,
             avatarURL: avatarURL,
             pageURL: pageURL,
             sourceID: sourceID,
@@ -210,14 +218,40 @@ struct CreatorItem: Identifiable, Hashable, Codable {
             CreatorItem(
                 id: source.id,
                 name: source.name,
+                handle: source.handle,
                 avatarURL: source.avatarURL,
                 pageURL: source.pageURL,
                 sourceID: source.sourceID,
                 sourceName: source.sourceName,
                 mediaCount: source.mediaCount,
-                category: category
+                category: category,
+                postCount: source.sourceID == sourceID ? postCount : nil,
+                videoCount: source.sourceID == sourceID ? videoCount : nil,
+                imageCount: source.sourceID == sourceID ? imageCount : nil
             )
         }
+    }
+
+    /// Normalized names, handles and profile names used to match this creator
+    /// with the same person on another source.
+    var matchKeys: Set<String> {
+        var keys = Set<String>()
+        func add(_ raw: String?) {
+            guard let raw = raw else { return }
+            let key = CreatorItem.nameKey(raw)
+            if key.count >= 3 { keys.insert(key) }
+        }
+        add(name)
+        add(handle)
+        for source in allSources {
+            add(source.name)
+            add(source.handle)
+            if let url = URL(string: source.pageURL) {
+                let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+                if let last = parts.last { add(last) }
+            }
+        }
+        return keys
     }
 
     /// Combines this creator with another entry of the same person.
@@ -234,6 +268,9 @@ struct CreatorItem: Identifiable, Hashable, Codable {
         }
         var merged = self
         merged.linkedSources = Array(variants.dropFirst())
+        if merged.handle == nil {
+            merged.handle = (other.handle ?? variants.first(where: { $0.handle != nil })?.handle)
+        }
         if merged.avatarURL == nil {
             merged.avatarURL = variants.first(where: { $0.avatarURL != nil })?.avatarURL
         }
@@ -257,26 +294,47 @@ struct CreatorItem: Identifiable, Hashable, Codable {
         return key
     }
 
-    /// Merges creators with the same normalized name into one entry that keeps
-    /// every source, so a person appears once with media from all sources.
+    /// Merges creators with the same normalized name or handle into one entry
+    /// that keeps every source, so a person appears once with media from all
+    /// sources.
     nonisolated static func mergedList(_ creators: [CreatorItem]) -> [CreatorItem] {
         var result: [CreatorItem] = []
-        var indexByName: [String: Int] = [:]
-        var indexById: [String: Int] = [:]
+        var indexByKey: [String: Int] = [:]
         for creator in creators {
-            let rawKey = nameKey(creator.name)
-            let key = rawKey.isEmpty ? "id:" + creator.id : rawKey
-            if let index = indexByName[key] {
+            var keys: [String] = []
+            let nameKeyValue = nameKey(creator.name)
+            if !nameKeyValue.isEmpty { keys.append(nameKeyValue) }
+            let handleKeyValue = nameKey(creator.handle ?? "")
+            if handleKeyValue.count >= 3, !keys.contains(handleKeyValue) { keys.append(handleKeyValue) }
+            if keys.isEmpty { keys.append("id:" + creator.id) }
+            if let index = keys.compactMap({ indexByKey[$0] }).first {
                 result[index] = result[index].merging(with: creator)
-            } else if let index = indexById[creator.id] {
-                result[index] = result[index].merging(with: creator)
+                for key in keys { indexByKey[key] = index }
             } else {
-                indexByName[key] = result.count
-                indexById[creator.id] = result.count
+                let index = result.count
+                for key in keys { indexByKey[key] = index }
                 result.append(creator)
             }
         }
         return result
+    }
+
+    /// Keys used to check whether a search result is the same person as this
+    /// creator (name, handle and the last part of the profile link).
+    static func matchingKeys(for item: CreatorItem) -> Set<String> {
+        var keys = Set<String>()
+        func add(_ raw: String?) {
+            guard let raw = raw else { return }
+            let key = nameKey(raw)
+            if key.count >= 3 { keys.insert(key) }
+        }
+        add(item.name)
+        add(item.handle)
+        if let url = URL(string: item.pageURL) {
+            let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+            if let last = parts.last { add(last) }
+        }
+        return keys
     }
 }
 

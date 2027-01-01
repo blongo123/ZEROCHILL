@@ -98,7 +98,11 @@ final class PawchiveSource: SourceAdapter {
         guard trimmed.count >= 2 else { return SourcePage.empty() }
         let creators = try await catalog.creators(config: config, client: client, timeout: catalogTimeout)
         let needle = trimmed.lowercased()
-        let matches = creators.filter { $0.name.lowercased().contains(needle) || $0.id.lowercased() == needle }
+        let matches = creators.filter {
+            $0.name.lowercased().contains(needle)
+                || $0.id.lowercased() == needle
+                || ($0.publicID ?? "").lowercased() == needle
+        }
         let safePage = max(1, page)
         let start = (safePage - 1) * shelfSize
         guard start < matches.count else { return SourcePage.empty() }
@@ -123,9 +127,11 @@ final class PawchiveSource: SourceAdapter {
 
     private func creatorItem(from creator: PawchiveCreator) -> CreatorItem {
         let base = config.baseUrl.hasSuffix("/") ? config.baseUrl : config.baseUrl + "/"
+        let handle = (creator.publicID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return CreatorItem(
             id: "pawchive|creator|\(creator.service)/\(creator.id)",
             name: creator.name,
+            handle: handle.isEmpty ? creator.name : handle,
             avatarURL: base + "icons/" + creator.service + "/" + creator.id,
             pageURL: pageURL(service: creator.service, creatorID: creator.id),
             sourceID: id,
@@ -186,7 +192,8 @@ final class PawchiveSource: SourceAdapter {
         guard let target = apiURL(route) else { throw SourceError.parsing("Pawchive creator route") }
         let result = try await client.fetch(target, headers: jsonHeaders, timeout: timeout, retries: config.retryCount)
         let rawRows = rows(from: result.data)
-        let posts = await makePosts(rows: rawRows, creatorName: creator.name, creatorPage: creator.pageURL, maxDetails: 24)
+        let favorites = await catalog.favoriteMap()
+        let posts = await makePosts(rows: rawRows, creatorName: creator.name, creatorPage: creator.pageURL, maxDetails: 24, favorites: favorites)
         let hasMore = rawRows.count >= size
         return MediaPostPage(posts: posts, hasMore: hasMore && !posts.isEmpty, total: nil)
     }
@@ -260,7 +267,8 @@ final class PawchiveSource: SourceAdapter {
         guard let target = apiURL(route) else { throw SourceError.parsing("Pawchive search route") }
         let result = try await client.fetch(target, headers: jsonHeaders, timeout: timeout, retries: config.retryCount)
         let rawRows = rows(from: result.data)
-        let posts = await makePosts(rows: rawRows, creatorName: nil, creatorPage: nil, maxDetails: 12)
+        let favorites = await catalog.favoriteMap()
+        let posts = await makePosts(rows: rawRows, creatorName: nil, creatorPage: nil, maxDetails: 12, favorites: favorites)
         let hasMore = rawRows.count >= size
         return MediaPostPage(posts: posts, hasMore: hasMore && !posts.isEmpty, total: nil)
     }
@@ -271,14 +279,25 @@ final class PawchiveSource: SourceAdapter {
               let detail = await postDetailRaw(service: parts.service, user: parts.user, postID: parts.postID) else {
             return post
         }
-        return makePost(row: detail, detail: nil, creatorName: post.creator, creatorPage: post.creatorID) ?? post
+        let favorites = await catalog.favoriteMap()
+        guard var updated = makePost(
+            row: detail,
+            detail: nil,
+            creatorName: post.creator,
+            creatorPage: post.creatorID,
+            popularity: favorites[parts.service + "/" + parts.user]
+        ) else { return post }
+        if updated.popularity == nil { updated.popularity = post.popularity }
+        if (updated.durationSeconds ?? 0) <= 0 { updated.durationSeconds = post.durationSeconds }
+        return updated
     }
 
     private func makePosts(
         rows rawRows: [[String: Any]],
         creatorName: String?,
         creatorPage: String?,
-        maxDetails: Int
+        maxDetails: Int,
+        favorites: [String: Int] = [:]
     ) async -> [MediaPost] {
         var details: [Int: [String: Any]] = [:]
         var pending: [(Int, String, String, String)] = []
@@ -322,7 +341,10 @@ final class PawchiveSource: SourceAdapter {
         var posts: [MediaPost] = []
         var seen = Set<String>()
         for (index, row) in rawRows.enumerated() {
-            guard let post = makePost(row: row, detail: details[index], creatorName: creatorName, creatorPage: creatorPage) else { continue }
+            let service = string(row, "service")
+            let user = string(row, "user")
+            let popularity = favorites[service + "/" + user]
+            guard let post = makePost(row: row, detail: details[index], creatorName: creatorName, creatorPage: creatorPage, popularity: popularity) else { continue }
             if seen.insert(post.id).inserted { posts.append(post) }
         }
         return posts
@@ -340,7 +362,8 @@ final class PawchiveSource: SourceAdapter {
         row: [String: Any],
         detail: [String: Any]?,
         creatorName: String?,
-        creatorPage: String?
+        creatorPage: String?,
+        popularity: Int? = nil
     ) -> MediaPost? {
         let service = string(row, "service")
         let user = string(row, "user")
@@ -383,6 +406,7 @@ final class PawchiveSource: SourceAdapter {
             item.publishedAt = published
             item.addedAt = added
             item.tags = tags
+            item.popularity = popularity
             if let url = item.mediaURL, PostText.isAudioURL(url) { item.isAudio = true }
             media.append(item)
         }
@@ -404,7 +428,7 @@ final class PawchiveSource: SourceAdapter {
             tags: tags,
             media: media,
             durationSeconds: duration,
-            popularity: nil
+            popularity: popularity
         )
     }
 
@@ -650,7 +674,13 @@ private struct PawchiveCreator: Codable, Hashable {
     let service: String
     let id: String
     let name: String
+    let publicID: String?
     let favorited: Int
+
+    enum CodingKeys: String, CodingKey {
+        case service, id, name, favorited
+        case publicID = "public_id"
+    }
 }
 
 private struct PawchiveCatalogDisk: Codable {
@@ -663,6 +693,21 @@ private struct PawchiveCatalogDisk: Codable {
 private actor PawchiveCatalog {
     private var memory: [PawchiveCreator]?
     private var memorySavedAt: Date?
+
+    /// Creator favorites keyed by "service/id", read from the already loaded
+    /// catalog without downloading it again. Used as Pawchive's popularity
+    /// signal because its post API has no per-post likes or views.
+    func favoriteMap() -> [String: Int] {
+        var map: [String: Int] = [:]
+        if let creators = memory {
+            for creator in creators { map[creator.service + "/" + creator.id] = creator.favorited }
+            return map
+        }
+        if let disk = readDisk() {
+            for creator in disk.creators { map[creator.service + "/" + creator.id] = creator.favorited }
+        }
+        return map
+    }
 
     private var diskURL: URL? {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -727,9 +772,10 @@ private actor PawchiveCatalog {
             var favorited = 0
             if let number = row["favorited"] as? NSNumber { favorited = max(0, number.intValue) }
             else if let text = row["favorited"] as? String { favorited = max(0, Int(text) ?? 0) }
+            let publicID = (row["public_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let key = service + "/" + id
             if unique[key] == nil {
-                unique[key] = PawchiveCreator(service: service, id: id, name: name, favorited: favorited)
+                unique[key] = PawchiveCreator(service: service, id: id, name: name, publicID: publicID.isEmpty ? nil : publicID, favorited: favorited)
             }
         }
         guard !unique.isEmpty || rows.isEmpty else {

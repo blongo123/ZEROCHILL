@@ -78,6 +78,36 @@ enum PostText {
         return value.lowercased()
     }
 
+    /// Lowercased letters and digits only, used to compare names and captions.
+    static func matchKey(_ raw: String) -> String {
+        raw.lowercased().unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0)
+        }.map { String($0) }.joined()
+    }
+
+    /// Parses counts like "1,234", "12.5K" or "3M" into a whole number.
+    static func compactIntValue(_ value: Any?) -> Int? {
+        if let number = value as? NSNumber { return number.intValue }
+        guard let raw = value as? String else { return nil }
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !text.isEmpty else { return nil }
+        text = text.replacingOccurrences(of: ",", with: "")
+        var multiplier = 1.0
+        if text.hasSuffix("k") {
+            multiplier = 1_000
+            text.removeLast()
+        } else if text.hasSuffix("m") {
+            multiplier = 1_000_000
+            text.removeLast()
+        } else if text.hasSuffix("b") {
+            multiplier = 1_000_000_000
+            text.removeLast()
+        }
+        let numberText = text.split(whereSeparator: { !($0.isNumber || $0 == ".") }).first.map(String.init) ?? ""
+        guard let parsed = Double(numberText) else { return nil }
+        return Int((parsed * multiplier).rounded())
+    }
+
     static func normalizedTags(_ raw: [String]) -> [String] {
         var seen = Set<String>()
         var result: [String] = []

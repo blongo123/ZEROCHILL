@@ -511,7 +511,21 @@ struct PostDetailView: View {
         if merged.tags.isEmpty { merged.tags = currentPost.tags }
         if merged.pageURL == nil { merged.pageURL = currentPost.pageURL }
         if merged.creatorID == nil { merged.creatorID = currentPost.creatorID }
-        currentPost = merged
+        if (merged.durationSeconds ?? 0) <= 0 { merged.durationSeconds = currentPost.durationSeconds }
+        if let existing = currentPost.popularity, merged.popularity == nil { merged.popularity = existing }
+        if currentPost.id == targetID {
+            currentPost = merged
+        }
+        if (merged.durationSeconds ?? 0) <= 0, merged.hasVideo,
+           let seconds = await MediaDurationProbe.shared.duration(for: merged, adapter: adapter) {
+            guard currentPost.id == targetID else { return }
+            var updated = currentPost
+            updated.durationSeconds = seconds
+            for index in updated.media.indices where updated.media[index].isVideoVisual && (updated.media[index].durationSeconds ?? 0) <= 0 {
+                updated.media[index].durationSeconds = seconds
+            }
+            currentPost = updated
+        }
         refreshSaved()
     }
 }

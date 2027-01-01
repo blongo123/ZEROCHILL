@@ -5,12 +5,23 @@ private struct LeakGalleryTagInfo: Hashable {
     let slug: String
 }
 
+/// Extra details that only the single-media endpoint returns: tags, views,
+/// likes and length. Listing rows do not include them.
+private struct LeakGalleryMediaDetail: Sendable {
+    let tags: [String]
+    let duration: Double?
+    let popularity: Int?
+    let title: String
+    let description: String
+}
+
 /// Holds the short-lived LeakGallery app token, tag list and media counts.
 private actor LeakGalleryTokenStore {
     private var token: String?
     private var fetchedAt: Date?
     private var tags: [LeakGalleryTagInfo] = []
     private var mediaCounts: [String: Int] = [:]
+    private var mediaDetails: [String: LeakGalleryMediaDetail] = [:]
 
     func currentToken(maxAge: TimeInterval) -> String? {
         guard let token = token, let fetchedAt = fetchedAt else { return nil }
@@ -37,6 +48,14 @@ private actor LeakGalleryTokenStore {
 
     func mediaCount(for username: String) -> Int? {
         mediaCounts[username.lowercased()]
+    }
+
+    func mediaDetail(for id: String) -> LeakGalleryMediaDetail? {
+        mediaDetails[id]
+    }
+
+    func setMediaDetail(_ detail: LeakGalleryMediaDetail, for id: String) {
+        mediaDetails[id] = detail
     }
 
     func invalidate() {
@@ -106,6 +125,15 @@ final class LeakGallerySource: SourceAdapter {
 
     private var cdnBase: String {
         config.cdnBaseUrl.hasSuffix("/") ? config.cdnBaseUrl : config.cdnBaseUrl + "/"
+    }
+
+    private var apiOrigin: String? {
+        guard let url = URL(string: config.baseUrl), let scheme = url.scheme, let host = url.host else { return nil }
+        return scheme + "://" + host
+    }
+
+    private var apiBase: String {
+        config.apiBaseUrl.hasSuffix("/") ? config.apiBaseUrl : config.apiBaseUrl + "/"
     }
 
     private var pageHeaders: [String: String] {
@@ -231,7 +259,12 @@ final class LeakGallerySource: SourceAdapter {
             sourceName: displayName,
             creator: creator,
             creatorID: creatorURL,
-            durationSeconds: double(row["duration"])
+            durationSeconds: double(row["duration"]),
+            tags: leakTags(row["tags"]).isEmpty ? nil : leakTags(row["tags"]),
+            popularity: engagement(
+                likes: PostText.intValue(row["likes_count"] ?? row["likes"]),
+                views: PostText.intValue(row["views_count"] ?? row["views"])
+            )
         )
     }
 
@@ -430,11 +463,57 @@ final class LeakGallerySource: SourceAdapter {
     }
 
     func creatorTagOptions(creator: CreatorItem) async throws -> [String] {
+        // Real per-post tags come from enrichPosts. The site tag list is global
+        // and would add tags this creator never used.
+        []
+    }
+
+    /// Fetches tags, views, likes and length for recent posts through the
+    /// single-media JSON endpoint. A limited number of posts are enriched so a
+    /// creator page stays fast.
+    func enrichPosts(_ posts: [MediaPost]) async -> [MediaPost] {
+        guard isEnabled, !posts.isEmpty else { return posts }
+        let candidates = posts.filter { post in
+            mediaID(from: post) != nil && (post.popularity == nil || post.tags.isEmpty)
+        }
+        guard !candidates.isEmpty else { return posts }
+        let slice = Array(candidates.prefix(120))
+        let user = slice.compactMap { username(from: $0.creatorID ?? $0.pageURL ?? "") }.first ?? ""
+        guard !user.isEmpty, let token = try? await currentToken(username: user) else { return posts }
+        var details: [String: LeakGalleryMediaDetail] = [:]
+        var cursor = 0
+        let batchSize = 6
+        while cursor < slice.count {
+            if Task.isCancelled { break }
+            let batch = Array(slice[cursor..<min(cursor + batchSize, slice.count)])
+            cursor += batch.count
+            await withTaskGroup(of: (String, LeakGalleryMediaDetail?).self) { group in
+                for post in batch {
+                    guard let id = mediaID(from: post) else { continue }
+                    group.addTask {
+                        let detail = await self.mediaDetail(id: id, username: user, token: token)
+                        return (id, detail)
+                    }
+                }
+                for await (id, detail) in group {
+                    if let detail = detail { details[id] = detail }
+                }
+            }
+        }
+        guard !details.isEmpty else { return posts }
+        return posts.map { post in
+            guard let id = mediaID(from: post), let detail = details[id] else { return post }
+            return applying(detail, to: post)
+        }
+    }
+
+    func postDetail(for post: MediaPost) async throws -> MediaPost {
         try ensureEnabled()
-        let user = username(from: creator.pageURL) ?? creator.name
-        _ = try? await currentToken(username: user)
-        let list = await tokenStore.allTags()
-        return Array(list.map { $0.slug }.prefix(24))
+        guard let id = mediaID(from: post) else { return post }
+        let user = username(from: post.creatorID ?? post.pageURL ?? "") ?? post.creator ?? ""
+        guard !user.isEmpty, let token = try? await currentToken(username: user) else { return post }
+        guard let detail = await mediaDetail(id: id, username: user, token: token) else { return post }
+        return applying(detail, to: post)
     }
 
     private func currentToken(username: String) async throws -> String {
@@ -493,8 +572,9 @@ final class LeakGallerySource: SourceAdapter {
         var headers = pageHeaders
         headers["Accept"] = "application/json"
         headers["X-App-Token"] = token
+        if let origin = apiOrigin { headers["Origin"] = origin }
         if headers["Referer"] == nil { headers["Referer"] = config.baseUrl }
-        let result = try await client.fetch(target, headers: headers, timeout: timeout, retries: 0)
+        let result = try await client.fetch(target, headers: headers, timeout: timeout, retries: 0, minimumInterval: 0.05)
         guard let object = result.jsonObject as? [String: Any],
               let medias = object["medias"] as? [[String: Any]] else {
             throw SourceError.parsing("LeakGallery profile page")
@@ -522,13 +602,18 @@ final class LeakGallerySource: SourceAdapter {
         let caption = string(row, "caption_title")
         let title = caption.isEmpty ? "\(username) #\(mediaID)" : caption
         let added = PostText.parseDate(row["added"])
-        let duration = isVideo ? PostText.doubleValue(row["duration"]) : nil
+        let rawDuration = PostText.doubleValue(row["duration"])
+        let duration = isVideo && (rawDuration ?? 0) > 0 ? rawDuration : nil
+        let popularity = engagement(
+            likes: PostText.intValue(row["likes_count"] ?? row["likes"]),
+            views: PostText.intValue(row["views_count"] ?? row["views"])
+        )
         let base = config.baseUrl.hasSuffix("/") ? config.baseUrl : config.baseUrl + "/"
         let slug = slugify(caption)
         let postSegments = slug.isEmpty ? "media-" + mediaID : slug + "-" + mediaID
         let postPage = base + username + "/" + postSegments
         let profilePage = creator.pageURL
-        let tags = PostText.normalizedTags(PostText.hashtags(in: title))
+        let tags = PostText.normalizedTags(leakTags(row["tags"]) + PostText.hashtags(in: title))
         let postRecordID = "leakgallery|post|" + mediaID
         let mediaURLString = cdnURL(filePath)
         let mediaItem = MediaItem(
@@ -547,7 +632,8 @@ final class LeakGallerySource: SourceAdapter {
             postText: caption,
             publishedAt: added,
             addedAt: added,
-            tags: tags
+            tags: tags,
+            popularity: popularity
         )
         return MediaPost(
             id: postRecordID,
@@ -563,7 +649,109 @@ final class LeakGallerySource: SourceAdapter {
             tags: tags,
             media: [mediaItem],
             durationSeconds: duration,
-            popularity: nil
+            popularity: popularity
+        )
+    }
+
+    private func mediaID(from post: MediaPost) -> String? {
+        let parts = post.id.split(separator: "|").map(String.init)
+        guard parts.count >= 3, parts[0] == id, parts[1] == "post" else { return nil }
+        let value = parts[2]
+        return value.range(of: "^[0-9]{1,20}$", options: .regularExpression) != nil ? value : nil
+    }
+
+    private func leakTags(_ value: Any?) -> [String] {
+        if let rows = value as? [[String: Any]] {
+            return PostText.normalizedTags(rows.compactMap { row in
+                let slug = string(row, "slug")
+                return slug.isEmpty ? nil : slug
+            })
+        }
+        if let list = value as? [String] {
+            return PostText.normalizedTags(list)
+        }
+        if let single = value as? String {
+            return PostText.normalizedTags([single])
+        }
+        return []
+    }
+
+    private func engagement(likes: Int?, views: Int?) -> Int? {
+        let likeCount = max(0, likes ?? 0)
+        let viewCount = max(0, views ?? 0)
+        if likeCount == 0, viewCount == 0 { return nil }
+        return likeCount * 3 + viewCount / 20
+    }
+
+    private func applying(_ detail: LeakGalleryMediaDetail, to post: MediaPost) -> MediaPost {
+        var updated = post
+        updated.tags = PostText.normalizedTags(post.tags + detail.tags)
+        if let duration = detail.duration, duration > 0 {
+            updated.durationSeconds = max(updated.durationSeconds ?? 0, duration)
+        }
+        if let popularity = detail.popularity {
+            updated.popularity = max(updated.popularity ?? 0, popularity)
+        }
+        if updated.title.isEmpty, !detail.title.isEmpty { updated.title = detail.title }
+        if updated.text.isEmpty, !detail.description.isEmpty { updated.text = detail.description }
+        for index in updated.media.indices {
+            if (updated.media[index].durationSeconds ?? 0) <= 0, let duration = detail.duration, duration > 0 {
+                updated.media[index].durationSeconds = duration
+            }
+            if updated.media[index].popularity == nil {
+                updated.media[index].popularity = updated.popularity
+            }
+            if updated.media[index].tags == nil || updated.media[index].tags?.isEmpty == true {
+                updated.media[index].tags = updated.tags
+            }
+            if updated.media[index].postText == nil || updated.media[index].postText?.isEmpty == true {
+                updated.media[index].postText = updated.text
+            }
+        }
+        return updated
+    }
+
+    private func mediaDetail(id: String, username: String, token: String) async -> LeakGalleryMediaDetail? {
+        if let cached = await tokenStore.mediaDetail(for: id) { return cached }
+        if let fetched = await fetchMediaDetail(id: id, token: token) {
+            await tokenStore.setMediaDetail(fetched, for: id)
+            return fetched
+        }
+        if let fresh = try? await refreshToken(username: username), fresh != token,
+           let fetched = await fetchMediaDetail(id: id, token: fresh) {
+            await tokenStore.setMediaDetail(fetched, for: id)
+            return fetched
+        }
+        return nil
+    }
+
+    private func fetchMediaDetail(id: String, token: String) async -> LeakGalleryMediaDetail? {
+        guard let target = URL(string: apiBase + "media/" + id) else { return nil }
+        var headers = pageHeaders
+        headers["Accept"] = "application/json, text/plain, */*"
+        headers["X-App-Token"] = token
+        if let origin = apiOrigin { headers["Origin"] = origin }
+        if headers["Referer"] == nil { headers["Referer"] = config.baseUrl }
+        guard let result = try? await client.fetch(
+            target,
+            headers: headers,
+            timeout: timeout,
+            retries: 0,
+            minimumInterval: 0.05
+        ), let object = result.jsonObject as? [String: Any] else {
+            return nil
+        }
+        let rawDuration = PostText.doubleValue(object["duration"])
+        let duration = (rawDuration ?? 0) > 0 ? rawDuration : nil
+        return LeakGalleryMediaDetail(
+            tags: leakTags(object["tags"]),
+            duration: duration,
+            popularity: engagement(
+                likes: PostText.intValue(object["likes_count"] ?? object["likes"]),
+                views: PostText.intValue(object["views_count"] ?? object["views"])
+            ),
+            title: string(object, "caption_title"),
+            description: string(object, "caption_description")
         )
     }
 

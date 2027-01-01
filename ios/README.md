@@ -127,14 +127,27 @@ archive in Xcode with your team and install over the cable. The profile lasts on
   (posts, videos, images, tags), Posts | Tags tabs, Search posts field, filter icon that opens
   the Sort by + Filters sheet (Type: All / Photos / Videos / Audio / Text / Non-text; video
   length range slider 0s–2h+ with Min/Max Any; Exact match; tag choice), Reset / Show, grid or
-  list layout, "Showing X–Y of Z" line and a numbered pager (`‹ 1 2 3 … N › »`). The creator's
-  posts are collected once from every active source the creator was found on (up to 200
-  source pages per source), merged, then filtered and sorted as one list. The sorted list is
-  split into fixed pages of 50 posts, so sorting by video length, most recent, oldest, import
-  date, popular or attachments continues in order across all pages (longest first on page 1,
-  then the next longest on page 2, and so on). The same applies to every media type: posts
-  without a length or popularity value go last for those sorts. Tag counts, type, length,
-  search and tags all use the full list, not only the page on screen.
+  list layout, "Showing X–Y of Z" line and a numbered pager (`‹ 1 2 3 … N › »`). When a creator
+  page opens, the app looks up the same creator on every other active source (by handle and
+  name), so posts load from Pawchive, OnlyHaven, LeakGallery and CoomerFans and not only from
+  the source where the creator was opened. All source pages (up to 200 per source) are
+  collected once, copies of the same post from different sources become one post (the copy
+  with more data wins and missing length, popularity and tags are copied from the other),
+  then the list is filtered and sorted as one list. The sorted list is split into fixed pages
+  of 50 posts, so sorting by video length, most recent, oldest, import date, popular or
+  attachments continues in order across all pages (longest first on page 1, then the next
+  longest on page 2, and so on). The same applies to every media type. Tag counts, type,
+  length, search and tags all use the full list, not only the page on screen.
+- **Length, popularity and tags from every source**: OnlyHaven and LeakGallery report video
+  length in their API. For Pawchive and any other video without a length, the app reads the
+  length from the video stream header with AVFoundation (HTTP range requests, no download) and
+  caches the result on disk; up to 80 videos per source are read in a 12 second budget on
+  first load. OnlyHaven popularity is its bookmark count; LeakGallery uses likes and views
+  from its single-media JSON endpoint (`likes × 3 + views ÷ 20`); CoomerFans reads like, view
+  and favorite counters from the post page when shown; Pawchive uses the creator's favorites
+  from its catalog because its post API has no per-post counts. Tags come from Pawchive post
+  tags, OnlyHaven tags, CoomerFans tag links and hashtags, and LeakGallery per-post tag lists
+  plus hashtags.
 - **Post page and tags**: tapping a post opens its post page with Previous / Next, media pager
   (images load inline; videos and audio show a poster with a play button and never autoplay),
   transport bar, date + aspect ratio + attachment count, Bookmark, creator line, linkable
@@ -185,10 +198,13 @@ archive in Xcode with your team and install over the cable. The profile lasts on
   posts per Pawchive/OnlyHaven page, 40 per LeakGallery page, 30 per CoomerFans page).
   Pawchive and OnlyHaven ignore tag parameters on creator posts, so tags, search, type,
   length and sorting are applied by the app over the loaded posts. LeakGallery tags come from
-  its own tag API; a tag LeakGallery does not know shows no LeakGallery posts. OnlyHaven and
-  LeakGallery posts carry a length; Pawchive files have no length value in the API, so video
-  length sorting places Pawchive posts last. Pawchive, CoomerFans and LeakGallery post rows
-  have no popularity value, so Most popular places them last after OnlyHaven posts.
+  its own tag API; a tag LeakGallery does not know shows no LeakGallery posts. Video length
+  for Pawchive and other sources without it comes from reading the stream header; when the
+  file host refuses range requests the post has no length and goes last for Video length.
+  Popularity uses the best signal each source offers, so the numbers are not on the same
+  scale between sources and Most popular is an estimate across sources. LeakGallery
+  enrichment reads the newest 120 posts of a creator; older posts keep their title only and
+  go last for Most popular.
 - The in-app browser is a WKWebView; sites that block embedded browsers or need a login may
   still refuse to load. LeakGallery post pages (`/{user}/{slug}-{id}`) refused the authoring
   machine with HTTP 403, so LeakGallery posts open with the data from the profile API and the

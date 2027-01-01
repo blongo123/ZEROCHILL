@@ -10,6 +10,7 @@ import Combine
 final class CreatorPostsStore: ObservableObject {
     static let pageSize = 50
     private static let maxPagesPerSource = 200
+    private static let maxDurationProbes = 80
 
     @Published private(set) var posts: [MediaPost] = []
     @Published private(set) var isLoading = false
@@ -28,6 +29,7 @@ final class CreatorPostsStore: ObservableObject {
     private let registry: SourceRegistry
     private var currentRequest = PostRequest()
     private var hasLoaded = false
+    private var didResolveSources = false
     private var didFetchTagOptions = false
     private var generation = 0
     private var seenPostIDs = Set<String>()
@@ -68,6 +70,10 @@ final class CreatorPostsStore: ObservableObject {
 
     var sourceNames: [String] {
         states.map { $0.adapter.displayName }
+    }
+
+    var sourceIDs: [String] {
+        states.map { $0.adapter.id }
     }
 
     /// Fixed number of posts on each page of the merged, sorted list.
@@ -121,6 +127,7 @@ final class CreatorPostsStore: ObservableObject {
 
     func reload() async {
         hasLoaded = false
+        didResolveSources = false
         pools = [:]
         optionTagNames = [:]
         didFetchTagOptions = false
@@ -143,6 +150,7 @@ final class CreatorPostsStore: ObservableObject {
         generation += 1
         states = rebuilt
         hasLoaded = false
+        didResolveSources = false
         didFetchTagOptions = false
         posts = []
         matchedPosts = []
@@ -195,6 +203,17 @@ final class CreatorPostsStore: ObservableObject {
     private func fetch(request: PostRequest) async {
         generation += 1
         let started = generation
+        isLoading = true
+        errorMessage = nil
+        if !didResolveSources {
+            didResolveSources = true
+            let resolved = await resolveStates(from: states)
+            guard generation == started, !Task.isCancelled else {
+                didResolveSources = false
+                return
+            }
+            states = resolved
+        }
         guard !states.isEmpty else {
             errorMessage = statesErrorMessage()
             posts = []
@@ -206,8 +225,6 @@ final class CreatorPostsStore: ObservableObject {
             hasLoaded = true
             return
         }
-        isLoading = true
-        errorMessage = nil
         defer { if generation == started { isLoading = false } }
 
         let jobs = states
@@ -278,6 +295,73 @@ final class CreatorPostsStore: ObservableObject {
                 if tagCounts[key] == nil { tagCounts[key] = 0 }
             }
         }
+    }
+
+    /// Finds the same creator on every other active source, so a creator page
+    /// loads posts from Pawchive, OnlyHaven, LeakGallery and CoomerFans instead
+    /// of only the source the creator was opened from.
+    private func resolveStates(from existing: [SourceState]) async -> [SourceState] {
+        var result = existing
+        var queries: [String] = []
+        let rawQueries: [String?] = [creator.handle, creator.name]
+        for raw in rawQueries {
+            guard let raw = raw else { continue }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count >= 2 else { continue }
+            if !queries.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                queries.append(trimmed)
+            }
+        }
+        if queries.isEmpty {
+            for source in creator.allSources {
+                let parts = URL(string: source.pageURL)?.pathComponents.filter { $0 != "/" && !$0.isEmpty } ?? []
+                if let last = parts.last, last.count >= 2, !queries.contains(last) {
+                    queries.append(last)
+                }
+            }
+        }
+        queries = Array(queries.prefix(2))
+        guard !queries.isEmpty else { return result }
+
+        let candidates = creator.matchKeys
+        guard !candidates.isEmpty else { return result }
+        let covered = Set(existing.map { $0.adapter.id })
+        let adapters = registry.enabledAdapters.filter {
+            $0.capabilities.creatorSearch && $0.capabilities.galleries && !covered.contains($0.id)
+        }
+        guard !adapters.isEmpty else { return result }
+
+        let found: [(Int, CreatorItem)] = await withTaskGroup(of: (Int, CreatorItem?).self) { group in
+            for (index, adapter) in adapters.enumerated() {
+                let searchQueries = queries
+                group.addTask {
+                    for query in searchQueries {
+                        if Task.isCancelled { break }
+                        guard let page = try? await adapter.searchCreators(query: query, page: 1) else { continue }
+                        for item in page.items {
+                            let keys = CreatorItem.matchingKeys(for: item)
+                            if !keys.isDisjoint(with: candidates) {
+                                return (index, item)
+                            }
+                        }
+                    }
+                    return (index, nil)
+                }
+            }
+            var collected: [(Int, CreatorItem)] = []
+            for await (index, item) in group {
+                if let item = item { collected.append((index, item)) }
+            }
+            return collected
+        }
+        guard !Task.isCancelled else { return result }
+        for (index, item) in found.sorted(by: { $0.0 < $1.0 }) {
+            guard adapters.indices.contains(index) else { continue }
+            let adapter = adapters[index]
+            guard !result.contains(where: { $0.adapter.id == adapter.id }) else { continue }
+            result.append(SourceState(adapter: adapter, creator: item))
+        }
+        return result
     }
 
     /// Fetches every page of one source for the pool. Pages run in small
@@ -356,7 +440,56 @@ final class CreatorPostsStore: ObservableObject {
         if Task.isCancelled {
             return PoolResult(key: key, posts: [], error: nil)
         }
-        return PoolResult(key: key, posts: collected, error: errorMessage)
+        var enriched = await adapter.enrichPosts(collected)
+        enriched = await enrichDurations(posts: enriched, adapter: adapter)
+        if Task.isCancelled {
+            return PoolResult(key: key, posts: [], error: nil)
+        }
+        return PoolResult(key: key, posts: enriched, error: errorMessage)
+    }
+
+    /// Reads video lengths from the stream for videos whose source does not
+    /// report one. Only a limited number of videos per source are probed.
+    private nonisolated static func enrichDurations(
+        posts: [MediaPost],
+        adapter: SourceAdapter
+    ) async -> [MediaPost] {
+        var indexes: [Int] = []
+        for (index, post) in posts.enumerated() where post.hasVideo && (post.durationSeconds ?? 0) <= 0 {
+            indexes.append(index)
+            if indexes.count >= maxDurationProbes { break }
+        }
+        guard !indexes.isEmpty else { return posts }
+        var result = posts
+        var cursor = 0
+        let concurrency = 8
+        let started = Date()
+        let budget: TimeInterval = 12
+        while cursor < indexes.count {
+            if Task.isCancelled { break }
+            if Date().timeIntervalSince(started) > budget { break }
+            let batch = Array(indexes[cursor..<min(cursor + concurrency, indexes.count)])
+            cursor += batch.count
+            await withTaskGroup(of: (Int, Double?).self) { group in
+                for index in batch {
+                    let post = posts[index]
+                    group.addTask {
+                        let value = await MediaDurationProbe.shared.duration(for: post, adapter: adapter)
+                        return (index, value)
+                    }
+                }
+                for await (index, value) in group {
+                    guard let value = value, value > 0, result.indices.contains(index) else { continue }
+                    var post = result[index]
+                    post.durationSeconds = value
+                    for mediaIndex in post.media.indices where post.media[mediaIndex].isVideoVisual && (post.media[mediaIndex].durationSeconds ?? 0) <= 0 {
+                        post.media[mediaIndex].durationSeconds = value
+                    }
+                    result[index] = post
+                }
+            }
+        }
+        return result
     }
 
     private nonisolated static func fetchPoolPages(
@@ -421,23 +554,25 @@ final class CreatorPostsStore: ObservableObject {
         seenImageCount = 0
         tagCounts = [:]
         tagNames = optionTagNames
+        var combined: [MediaPost] = []
         for state in states {
             let plainKey = CreatorPostsStore.poolKey(adapter: state.adapter, tag: "")
             let activeKey = CreatorPostsStore.poolKey(adapter: state.adapter, tag: tag)
             guard let pool = pools[plainKey] ?? pools[activeKey] else { continue }
-            for post in pool.posts {
-                guard seenPostIDs.insert(post.id).inserted else { continue }
-                seenPostCount += 1
-                if post.hasVideo { seenVideoCount += 1 }
-                if post.hasImage { seenImageCount += 1 }
-                for rawTag in post.allTags {
-                    let key = PostText.tagKey(rawTag)
-                    guard !key.isEmpty else { continue }
-                    var display = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
-                    while display.hasPrefix("#") { display.removeFirst() }
-                    if tagNames[key] == nil { tagNames[key] = display }
-                    tagCounts[key, default: 0] += 1
-                }
+            combined.append(contentsOf: pool.posts)
+        }
+        for post in PostIdentity.deduplicated(combined) {
+            guard seenPostIDs.insert(post.id).inserted else { continue }
+            seenPostCount += 1
+            if post.hasVideo { seenVideoCount += 1 }
+            if post.hasImage { seenImageCount += 1 }
+            for rawTag in post.allTags {
+                let key = PostText.tagKey(rawTag)
+                guard !key.isEmpty else { continue }
+                var display = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
+                while display.hasPrefix("#") { display.removeFirst() }
+                if tagNames[key] == nil { tagNames[key] = display }
+                tagCounts[key, default: 0] += 1
             }
         }
     }
@@ -451,15 +586,13 @@ final class CreatorPostsStore: ObservableObject {
             }
         }
         var combined: [MediaPost] = []
-        var seen = Set<String>()
         for state in states {
             let key = CreatorPostsStore.poolKey(adapter: state.adapter, tag: tag)
             guard let pool = pools[key] else { continue }
-            for post in pool.posts where seen.insert(post.id).inserted {
-                combined.append(post)
-            }
+            combined.append(contentsOf: pool.posts)
         }
-        let filtered = combined.filter { post in
+        let unique = PostIdentity.deduplicated(combined)
+        let filtered = unique.filter { post in
             PostQuery.matches(
                 post,
                 request: currentRequest,

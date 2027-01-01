@@ -148,6 +148,7 @@ final class CoomerFansSource: SourceAdapter {
             creators.append(CreatorItem(
                 id: "coomerfans|creator|" + parts[1].lowercased() + "/" + parts[2],
                 name: name,
+                handle: decodedName,
                 avatarURL: avatar,
                 pageURL: pageURL,
                 sourceID: id,
@@ -359,6 +360,7 @@ final class CoomerFansSource: SourceAdapter {
             }
         }
         let tags = PostText.normalizedTags(tagList + PostText.hashtags(in: title + " " + text))
+        let popularity = parsePopularity(document)
 
         // Media inside the post body.
         var entries: [(url: String, kind: MediaKind)] = []
@@ -417,7 +419,8 @@ final class CoomerFansSource: SourceAdapter {
                 publishedAt: published,
                 addedAt: published,
                 tags: tags,
-                isAudio: PostText.isAudioURL(entry.url) ? true : nil
+                isAudio: PostText.isAudioURL(entry.url) ? true : nil,
+                popularity: popularity
             )
             if PostText.isAudioURL(entry.url) { item.isAudio = true; duration = duration ?? 0 }
             media.append(item)
@@ -436,8 +439,40 @@ final class CoomerFansSource: SourceAdapter {
             tags: tags,
             media: media,
             durationSeconds: duration,
-            popularity: nil
+            popularity: popularity
         )
+    }
+
+    /// Reads like, view and favorite counters from the post page when the site
+    /// shows them. CoomerFans has no JSON post API.
+    private func parsePopularity(_ document: Document) -> Int? {
+        var likes: Int?
+        var views: Int?
+        var favorites: Int?
+        for selector in ["span, div, button, a, li, p, strong, small"] {
+            for element in HTML.select(document, selector) {
+                let marker = (HTML.attr(element, "class") + " " + HTML.attr(element, "id")).lowercased()
+                guard marker.contains("like") || marker.contains("view") || marker.contains("favorite") || marker.contains("bookmark") else {
+                    continue
+                }
+                let value = PostText.compactIntValue(HTML.text(element))
+                    ?? PostText.compactIntValue(HTML.attr(element, "data-count"))
+                    ?? PostText.compactIntValue(HTML.attr(element, "data-likes"))
+                    ?? PostText.compactIntValue(HTML.attr(element, "data-views"))
+                guard let value = value, value >= 0 else { continue }
+                if marker.contains("like") && !marker.contains("dislike") {
+                    likes = max(likes ?? 0, value)
+                } else if marker.contains("view") {
+                    views = max(views ?? 0, value)
+                } else if marker.contains("favorite") || marker.contains("bookmark") {
+                    favorites = max(favorites ?? 0, value)
+                }
+            }
+        }
+        if let likes = likes, likes > 0 { return likes }
+        if let favorites = favorites, favorites > 0 { return favorites }
+        if let views = views, views > 0 { return views / 20 }
+        return nil
     }
 
     // MARK: - Pasted links

@@ -176,9 +176,12 @@ struct CreatorGalleryView: View {
         store.tagList.filter { $0.count > 0 }.count
     }
 
-    /// True when no source of this creator is turned off, so source counts are valid.
+    /// True when every loaded source was already part of the creator entry, so
+    /// the explicit counts from the source are valid for the whole list.
     private var showsAllSources: Bool {
-        !store.sourceNames.isEmpty && store.sourceNames.count >= creator.sourceNames.count
+        let loaded = Set(store.sourceIDs)
+        let known = Set(creator.allSources.map { $0.sourceID })
+        return !loaded.isEmpty && known.isSuperset(of: loaded)
     }
 
     private var postStat: String {

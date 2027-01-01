@@ -516,7 +516,10 @@ final class OnlyHavenSource: SourceAdapter {
             }
             let display = firstString(row, ["displayName", "display_name"])
             let username = firstString(row, ["username", "handle"])
-            var name = display.isEmpty ? firstString(row, ["name", "username"]) : display
+            let rawName = firstString(row, ["name"])
+            var handle = username.isEmpty ? rawName : username
+            if handle.isEmpty { handle = creatorID }
+            var name = display.isEmpty ? (rawName.isEmpty ? username : rawName) : display
             if name.isEmpty { name = creatorID }
             if !needle.isEmpty {
                 let haystacks = [name.lowercased(), username.lowercased(), creatorID.lowercased()]
@@ -530,6 +533,7 @@ final class OnlyHavenSource: SourceAdapter {
             guard seen.insert(pageURL).inserted else { continue }
             result.append(CreatorItem(
                 name: name,
+                handle: handle,
                 avatarURL: normalizeURL(avatarRaw, base: baseURL) ?? avatarURL(service: service, id: creatorID),
                 pageURL: pageURL,
                 sourceID: id,

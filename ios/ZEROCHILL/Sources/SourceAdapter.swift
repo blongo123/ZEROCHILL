@@ -36,6 +36,9 @@ protocol SourceAdapter: AnyObject {
     func postDetail(for post: MediaPost) async throws -> MediaPost
     /// Tag names offered by the source for a creator (for example LeakGallery).
     func creatorTagOptions(creator: CreatorItem) async throws -> [String]
+    /// Adds tags, popularity and other details that are missing from listing
+    /// rows by reading lighter detail endpoints. Returns the same list order.
+    func enrichPosts(_ posts: [MediaPost]) async -> [MediaPost]
     /// Headers needed to load thumbnails and images for this source.
     var imageHeaders: [String: String] { get }
     /// Number of posts a source returns on one page.
@@ -73,6 +76,10 @@ extension SourceAdapter {
 
     func creatorTagOptions(creator: CreatorItem) async throws -> [String] {
         []
+    }
+
+    func enrichPosts(_ posts: [MediaPost]) async -> [MediaPost] {
+        posts
     }
 
     func searchMedia(query: String, page: Int) async throws -> SourcePage<MediaItem> {

@@ -70,8 +70,9 @@ final class OnlyFapStore: ObservableObject {
             for (index, category) in categories.enumerated() {
                 guard let result = categoryResults[index] else { continue }
                 if result.error != nil { lastError = result.error }
-                if !result.creators.isEmpty {
-                    built.append(Shelf(id: category.token, title: category.title, creators: Array(result.creators.prefix(16))))
+                let mergedCreators = CreatorItem.mergedList(result.creators)
+                if !mergedCreators.isEmpty {
+                    built.append(Shelf(id: category.token, title: category.title, creators: Array(mergedCreators.prefix(16))))
                 }
             }
             shelves = built
