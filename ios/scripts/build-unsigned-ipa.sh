@@ -74,7 +74,10 @@ fi
 echo "==> Packaging Payload/ZEROCHILL.app into $OUTPUT"
 mkdir -p "$STAGING/Payload"
 cp -R "$APP" "$STAGING/Payload/"
-python3 "$SCRIPT_DIR/package_ipa.py" package "$STAGING" "$OUTPUT"
+# Keep the Mac zip command: it writes the folder entries that older working
+# IPA files have. package_ipa.py then checks the archive layout and app.
+(cd "$STAGING" && /usr/bin/zip -qry "$OUTPUT" Payload)
+python3 "$SCRIPT_DIR/package_ipa.py" verify "$OUTPUT"
 rm -rf "$STAGING"
 
 echo "==> Done (build $BUILD_NUMBER)"

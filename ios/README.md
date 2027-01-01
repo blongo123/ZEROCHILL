@@ -39,9 +39,11 @@ bash ios/scripts/build-unsigned-ipa.sh
 ```
 
 The script runs `xcodebuild archive` with code signing disabled, copies `ZEROCHILL.app` into
-`Payload/`, then packs and checks it with `ios/scripts/package_ipa.py`. Output: `ios/build/ZEROCHILL.ipa`.
-The archive holds only files under `Payload/`, keeps the Unix file modes and leaves out macOS
-metadata files, as AltStore, SideStore and BariStore expect.
+`Payload/`, packs it with the Mac `zip -qry` command, then checks it with
+`ios/scripts/package_ipa.py`. Output: `ios/build/ZEROCHILL.ipa`.
+Keep the `/usr/bin/zip -qry` line. It writes the `Payload/` and `Payload/ZEROCHILL.app/` folder
+entries that the older working IPA files have. Do not replace it with a Python zip writer:
+`package_ipa.py verify` rejects an IPA that has files without their folder entries.
 
 Manual equivalent:
 
@@ -53,10 +55,12 @@ xcodebuild archive \
 
 mkdir -p ios/build/ipa/Payload
 cp -R ios/build/ZEROCHILL.xcarchive/Products/Applications/ZEROCHILL.app ios/build/ipa/Payload/
-python3 ios/scripts/package_ipa.py package ios/build/ipa ios/build/ZEROCHILL.ipa
+(cd ios/build/ipa && /usr/bin/zip -qry ../ZEROCHILL.ipa Payload)
+python3 ios/scripts/package_ipa.py verify ios/build/ZEROCHILL.ipa
 ```
 
 To check an existing file: `python3 ios/scripts/package_ipa.py verify ZEROCHILL.ipa`.
+The check fails if the folder entries are missing or the app is incomplete.
 The script prints the file size and SHA-256 checksum at the end. Keep `ios/build/` out of git.
 
 ## Sideload
