@@ -53,7 +53,7 @@ struct SourceAccountPanel: View {
                     HStack(spacing: 10) {
                         if signedIn {
                             if let avatar = profile?.avatarURL, let url = URL(string: avatar), !avatar.isEmpty {
-                                RemoteImage(url: url, headers: ["User-Agent": SourceAccountStore.mobileUserAgent])
+                                RemoteImage(url: url, headers: ["User-Agent": accounts.descriptor(sourceID)?.userAgent ?? SourceAccountStore.mobileUserAgent])
                                     .frame(width: 42, height: 42)
                                     .clipShape(Circle())
                                     .background(surface)

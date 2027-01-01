@@ -285,8 +285,6 @@ actor RedGifsService {
     private let session: URLSession
     private var anonToken: String?
     private var anonExpiry = Date.distantPast
-    private var userToken: String?
-    private var userExpiry = Date.distantPast
 
     init() {
         let config = URLSessionConfiguration.ephemeral
@@ -324,13 +322,13 @@ actor RedGifsService {
         return token
     }
 
-    private func loggedInToken() async -> String? {
-        if let token = userToken, Date() < userExpiry { return token }
+    private func loggedInToken(forceRefresh: Bool = false) async -> String? {
+        if forceRefresh {
+            await SourceAccountStore.shared.invalidateRedGifsToken()
+        }
         guard let token = await SourceAccountStore.shared.redGifsIDToken(), !token.isEmpty else {
             return nil
         }
-        userToken = token
-        userExpiry = Date().addingTimeInterval(45 * 60)
         return token
     }
 
@@ -369,8 +367,7 @@ actor RedGifsService {
         var result = try await requestJSON(path: path, token: token)
         if result.status == 401 {
             anonToken = nil
-            userToken = nil
-            if let existing = await loggedInToken() {
+            if let existing = await loggedInToken(forceRefresh: true) {
                 token = existing
             } else {
                 token = try await temporaryToken()
@@ -388,8 +385,7 @@ actor RedGifsService {
         }
         var result = try await requestJSON(path: path, token: token, method: method, body: body)
         if result.status == 401 {
-            userToken = nil
-            guard let fresh = await loggedInToken() else {
+            guard let fresh = await loggedInToken(forceRefresh: true) else {
                 throw SourceError.blocked("Sign in to RedGifs first.")
             }
             result = try await requestJSON(path: path, token: fresh, method: method, body: body)
@@ -638,6 +634,18 @@ actor RedGifsService {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         let (status, data) = try await perform(request)
+        if status == 401 {
+            guard let fresh = await loggedInToken(forceRefresh: true) else {
+                throw SourceError.blocked("Sign in to RedGifs first.")
+            }
+            request.setValue("Bearer " + fresh, forHTTPHeaderField: "Authorization")
+            let (retryStatus, retryData) = try await perform(request)
+            guard retryStatus == 200,
+                  let object = try? JSONSerialization.jsonObject(with: retryData) as? [String: Any] else {
+                throw SourceError.http(retryStatus)
+            }
+            return object
+        }
         guard status == 200,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw SourceError.http(status)
@@ -649,19 +657,77 @@ actor RedGifsService {
         let safePage = max(1, page)
         let object = try await accountJSON(path: "me/following?count=100&page=\(safePage)")
         let dict = object as? [String: Any] ?? [:]
-        let items = dict["items"] as? [[String: Any]] ?? []
-        let pages = (dict["pages"] as? NSNumber)?.intValue ?? 1
+        var items: [[String: Any]] = []
+        if let list = object as? [[String: Any]] {
+            items = list
+        } else if let list = dict["items"] as? [[String: Any]] {
+            items = list
+        } else if let list = dict["users"] as? [[String: Any]] {
+            items = list
+        } else if let list = dict["items"] as? [Any] {
+            items = list.compactMap { $0 as? [String: Any] }
+        }
+        let pages = (dict["pages"] as? NSNumber)?.intValue
+            ?? (dict["totalPages"] as? NSNumber)?.intValue
+            ?? (dict["total_pages"] as? NSNumber)?.intValue
+            ?? 1
         return (items, safePage < pages && !items.isEmpty)
     }
 
+    /// Raw /v2/likes payload. It can hold gif ids or gif objects.
+    func likesPayload() async throws -> Any {
+        try await accountJSON(path: "likes")
+    }
+
     func likes() async throws -> [String] {
-        let object = try await accountJSON(path: "likes")
-        if let list = object as? [Any] {
-            return list.compactMap { $0 as? String }
+        Self.likeIDs(from: try await likesPayload())
+    }
+
+    static func likeIDs(from object: Any) -> [String] {
+        let list = entryList(from: object)
+        var ids: [String] = []
+        var seen = Set<String>()
+        for entry in list {
+            let raw: String
+            if let value = entry as? String {
+                raw = value
+            } else if let row = entry as? [String: Any] {
+                raw = firstString(row, ["id", "gifId", "gif_id"])
+            } else {
+                raw = ""
+            }
+            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, seen.insert(id.lowercased()).inserted else { continue }
+            ids.append(id)
         }
-        if let dict = object as? [String: Any], let list = dict["likes"] as? [Any] {
-            return list.compactMap { $0 as? String }
+        return ids
+    }
+
+    static func gifRows(from object: Any) -> [[String: Any]] {
+        var rows: [[String: Any]] = []
+        for entry in entryList(from: object) {
+            guard let row = entry as? [String: Any] else { continue }
+            guard !firstString(row, ["id", "gifId", "gif_id"]).isEmpty else { continue }
+            guard row["urls"] is [String: Any] else { continue }
+            rows.append(row)
+        }
+        return rows
+    }
+
+    private static func entryList(from object: Any) -> [Any] {
+        if let array = object as? [Any] { return array }
+        if let dict = object as? [String: Any] {
+            for key in ["likes", "gifs", "items", "data", "results"] {
+                if let array = dict[key] as? [Any] { return array }
+            }
         }
         return []
+    }
+
+    private static func firstString(_ row: [String: Any], _ keys: [String]) -> String {
+        for key in keys {
+            if let value = row[key] as? String, !value.isEmpty { return value }
+        }
+        return ""
     }
 }

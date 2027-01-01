@@ -767,6 +767,7 @@ final class RedGifsListingStore: ObservableObject {
 @MainActor
 struct RedGifsTab: View {
     @EnvironmentObject private var theme: AppTheme
+    @ObservedObject private var accounts = SourceAccountStore.shared
     @StateObject private var store = RedGifsFeedStore()
     @State private var path = NavigationPath()
     @State private var showMenu = false
@@ -807,7 +808,9 @@ struct RedGifsTab: View {
         .sheet(item: $loginSource, onDismiss: {
             Task {
                 await SourceAccountStore.shared.sync("redgifs")
-                await store.reloadAfterLogin()
+                if SourceAccountStore.shared.isSignedIn("redgifs") {
+                    await store.reloadAfterLogin()
+                }
             }
         }) { source in
             SourceLoginView(descriptor: source, onSignedIn: {
@@ -830,6 +833,16 @@ struct RedGifsTab: View {
                 }
             )
             .environmentObject(theme)
+        }
+        .onChange(of: accounts.signedInIDs) { _, ids in
+            let signedIn = ids.contains("redgifs")
+            Task {
+                if signedIn {
+                    await store.reloadAfterLogin()
+                } else if store.homeTab == .forYou {
+                    await store.switchHome(.trending)
+                }
+            }
         }
     }
 

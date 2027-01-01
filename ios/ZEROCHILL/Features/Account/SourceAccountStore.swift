@@ -37,6 +37,13 @@ struct SourceSyncOutcome {
     }
 }
 
+/// What the source website says about the saved browser login.
+enum SourceSessionState: Equatable {
+    case signedIn
+    case signedOut
+    case unreachable
+}
+
 /// Signs in to source websites inside the app, keeps their cookies in the
 /// default WebKit store and imports favorites, likes and creators into Library.
 @MainActor
@@ -98,15 +105,24 @@ final class SourceAccountStore: ObservableObject {
 
     private static let userAgent = mobileUserAgent
 
+    private struct RedGifsTokenCache {
+        let token: String
+        let expiry: Date
+        let cookie: String
+    }
+
     @Published private(set) var signedInIDs: Set<String>
     @Published private(set) var messages: [String: String]
     @Published private(set) var errors: [String: String] = [:]
     @Published private(set) var profiles: [String: SourceAccountProfile] = [:]
-    @Published private(set) var syncingID: String?
+    @Published private(set) var syncingIDs: Set<String> = []
     @Published private(set) var isSyncingAll = false
 
     private let session: URLSession
-    private var redGifsCache: (token: String, expiry: Date)?
+    private var redGifsCache: RedGifsTokenCache?
+    private var pendingSyncIDs: Set<String> = []
+    private var isRestoring = false
+    private var lastRestore = Date.distantPast
 
     init() {
         let config = URLSessionConfiguration.ephemeral
@@ -142,11 +158,128 @@ final class SourceAccountStore: ObservableObject {
     }
 
     func isSyncing(_ id: String) -> Bool {
-        syncingID == id
+        syncingIDs.contains(id)
+    }
+
+    // MARK: - Session checks
+
+    /// Asks the source website whether the saved browser cookies are a real signed-in session.
+    func verifySession(_ sourceID: String) async -> SourceSessionState {
+        guard let source = descriptor(sourceID) else { return .signedOut }
+        let cookie = await cookieHeader(for: source.cookieDomains)
+        return await verifySession(sourceID, cookie: cookie)
+    }
+
+    private func verifySession(_ sourceID: String, cookie: String) async -> SourceSessionState {
+        guard let source = descriptor(sourceID) else { return .signedOut }
+        guard !cookie.isEmpty else {
+            if sourceID == "redgifs" { redGifsCache = nil }
+            return .signedOut
+        }
+        switch sourceID {
+        case "pawchive":
+            return await verifyPawchive(cookie: cookie, userAgent: source.userAgent)
+        case "onlyhaven":
+            return await verifyOnlyHaven(cookie: cookie, userAgent: source.userAgent)
+        case "leakgallery":
+            let list = await cookies(for: ["leakgallery.com"])
+            guard let token = list.first(where: { $0.name == "connected" && !$0.value.isEmpty })?.value else {
+                return .signedOut
+            }
+            return await verifyLeakGallery(token: token, userAgent: source.userAgent)
+        case "redgifs":
+            return await verifyRedGifs()
+        case "rule34video":
+            return await verifyRule34Video(cookie: cookie, userAgent: source.userAgent)
+        default:
+            return .signedOut
+        }
+    }
+
+    private func verifyPawchive(cookie: String, userAgent: String) async -> SourceSessionState {
+        let headers = [
+            "Cookie": cookie,
+            "Accept": "text/html,application/xhtml+xml"
+        ]
+        do {
+            let result = try await fetch("https://pawchive.pw/favorites", headers: headers, userAgent: userAgent)
+            let final = result.finalURL.absoluteString.lowercased()
+            let html = String(data: result.data, encoding: .utf8) ?? ""
+            if result.status == 200 {
+                if final.contains("login") || final.contains("signin") { return .signedOut }
+                if html.contains("id=\"login_form\"") { return .signedOut }
+                return .signedIn
+            }
+            if result.status == 401 || result.status == 403 || final.contains("login") { return .signedOut }
+            return .unreachable
+        } catch {
+            return .unreachable
+        }
+    }
+
+    private func verifyOnlyHaven(cookie: String, userAgent: String) async -> SourceSessionState {
+        let headers = [
+            "Cookie": cookie,
+            "Accept": "application/json",
+            "Referer": "https://cum.st/"
+        ]
+        do {
+            let result = try await fetch("https://cum.st/api/v1/bookmarks", headers: headers, userAgent: userAgent)
+            if result.status == 200 && jsonObject(result.data) != nil { return .signedIn }
+            if result.status == 401 || result.status == 403 || result.finalURL.path.lowercased().contains("signin") {
+                return .signedOut
+            }
+            return .unreachable
+        } catch {
+            return .unreachable
+        }
+    }
+
+    private func verifyLeakGallery(token: String, userAgent: String) async -> SourceSessionState {
+        let headers = [
+            "Authorization": "Bearer " + token,
+            "Accept": "application/json",
+            "Origin": "https://leakgallery.com",
+            "Referer": "https://leakgallery.com/"
+        ]
+        do {
+            let result = try await fetch("https://api.leakgallery.com/bookmarks/me/1?folder=all", headers: headers, userAgent: userAgent)
+            if result.status == 200 && jsonObject(result.data) != nil { return .signedIn }
+            if result.status == 401 || result.status == 403 { return .signedOut }
+            return .unreachable
+        } catch {
+            return .unreachable
+        }
+    }
+
+    private func verifyRule34Video(cookie: String, userAgent: String) async -> SourceSessionState {
+        let headers = [
+            "Cookie": cookie,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": "https://rule34video.com/",
+            "Origin": "https://rule34video.com"
+        ]
+        do {
+            let result = try await fetch("https://rule34video.com/my/", headers: headers, userAgent: userAgent)
+            let html = String(data: result.data, encoding: .utf8) ?? ""
+            let path = result.finalURL.path.lowercased()
+            let query = result.finalURL.query?.lowercased() ?? ""
+            if result.status == 200 {
+                if path.contains("login") || path.contains("signin") || query.contains("login") { return .signedOut }
+                if html.contains("id=\"login_pass\"") || html.contains("id='login_pass'") { return .signedOut }
+                return .signedIn
+            }
+            if result.status == 401 { return .signedOut }
+            return .unreachable
+        } catch {
+            return .unreachable
+        }
     }
 
     // MARK: - Sync
 
+    /// Checks every source account again and imports new items for signed-in sources.
     func syncAll() async {
         guard !isSyncingAll else { return }
         isSyncingAll = true
@@ -156,70 +289,130 @@ final class SourceAccountStore: ObservableObject {
         }
     }
 
-    /// Checks the login for one source and imports its favorites, likes and creators.
+    /// Checks one login and imports its favorites, likes and creators.
     func sync(_ sourceID: String) async {
         guard let source = descriptor(sourceID) else { return }
-        guard syncingID == nil else { return }
-        syncingID = sourceID
+        if syncingIDs.contains(sourceID) {
+            pendingSyncIDs.insert(sourceID)
+            return
+        }
+        syncingIDs.insert(sourceID)
         errors[sourceID] = nil
-        defer { syncingID = nil }
+        defer {
+            syncingIDs.remove(sourceID)
+            if pendingSyncIDs.remove(sourceID) != nil {
+                Task { @MainActor [weak self] in
+                    await self?.sync(sourceID)
+                }
+            }
+        }
+
+        let cookie = await cookieHeader(for: source.cookieDomains)
+        guard !cookie.isEmpty else {
+            markSignedOut(sourceID, source: source)
+            return
+        }
+        var state = await verifySession(sourceID, cookie: cookie)
+        if state == .signedOut {
+            // WebKit can need a moment to store cookies from a just-closed login page.
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            state = await verifySession(sourceID)
+        }
+        switch state {
+        case .unreachable:
+            errors[sourceID] = "Could not reach \(source.title). Check your connection and try again."
+            persistMessages()
+            return
+        case .signedOut:
+            markSignedOut(sourceID, source: source)
+            return
+        case .signedIn:
+            break
+        }
+
+        signedInIDs.insert(sourceID)
+        persistSignedIn()
         do {
-            let outcome: SourceSyncOutcome
-            switch sourceID {
-            case "pawchive":
-                outcome = try await syncPawchive()
-            case "onlyhaven":
-                outcome = try await syncOnlyHaven()
-            case "leakgallery":
-                outcome = try await syncLeakGallery()
-            case "redgifs":
-                outcome = try await syncRedGifs()
-            case "rule34video":
-                outcome = try await syncRule34Video()
-            default:
-                outcome = .notSignedIn()
+            let outcome = try await importData(for: sourceID)
+            if !outcome.verified {
+                markSignedOut(sourceID, source: source)
+                return
             }
-            if outcome.verified {
-                signedInIDs.insert(sourceID)
-                persistSignedIn()
-                if let profile = outcome.profile {
-                    profiles[sourceID] = profile
-                    persistProfiles()
-                }
-                let addedItems = LibraryStore.shared.importSyncedItems(outcome.items)
-                let addedCreators = LibraryStore.shared.importSyncedCreators(outcome.creators)
-                if addedItems == 0 && addedCreators == 0 {
-                    messages[sourceID] = outcome.message ?? "Signed in. Nothing new to import yet."
-                } else {
-                    let itemWord = addedItems == 1 ? "favorite" : "favorites"
-                    let creatorWord = addedCreators == 1 ? "creator" : "creators"
-                    messages[sourceID] = "Imported \(addedItems) \(itemWord) and \(addedCreators) \(creatorWord)."
-                }
-            } else {
-                signedInIDs.remove(sourceID)
-                profiles[sourceID] = nil
-                persistSignedIn()
+            if let profile = outcome.profile {
+                profiles[sourceID] = profile
                 persistProfiles()
-                messages[sourceID] = nil
-                errors[sourceID] = outcome.message ?? "Sign in to \(source.title) to import your favorites, likes and creators."
             }
+            let addedItems = LibraryStore.shared.importSyncedItems(outcome.items)
+            let addedCreators = LibraryStore.shared.importSyncedCreators(outcome.creators)
+            if addedItems == 0 && addedCreators == 0 {
+                messages[sourceID] = outcome.message ?? "Signed in. Nothing new to import yet."
+            } else {
+                let itemWord = addedItems == 1 ? "favorite" : "favorites"
+                let creatorWord = addedCreators == 1 ? "creator" : "creators"
+                messages[sourceID] = "Imported \(addedItems) \(itemWord) and \(addedCreators) \(creatorWord)."
+            }
+            errors[sourceID] = nil
             persistMessages()
         } catch let error as SourceError {
             if case .blocked = error {
-                signedInIDs.remove(sourceID)
-                profiles[sourceID] = nil
-                persistSignedIn()
-                persistProfiles()
-                messages[sourceID] = nil
-                errors[sourceID] = "Sign in to \(source.title) to import your favorites, likes and creators."
+                markSignedOut(sourceID, source: source)
             } else {
-                errors[sourceID] = error.localizedDescription
+                signedInIDs.insert(sourceID)
+                persistSignedIn()
+                errors[sourceID] = "Signed in, but \(source.title) data could not be imported yet. " + error.localizedDescription
+                persistMessages()
             }
-            persistMessages()
         } catch {
-            errors[sourceID] = error.localizedDescription
+            signedInIDs.insert(sourceID)
+            persistSignedIn()
+            errors[sourceID] = "Signed in, but \(source.title) data could not be imported yet. " + error.localizedDescription
             persistMessages()
         }
+    }
+
+    /// Finds website logins that were saved before the app knew they were signed in
+    /// (for example a login window closed by leaving the app) and syncs them.
+    func restoreSessions() async {
+        guard !isRestoring else { return }
+        if Date().timeIntervalSince(lastRestore) < 5 { return }
+        lastRestore = Date()
+        isRestoring = true
+        defer { isRestoring = false }
+        for source in Self.sources where !signedInIDs.contains(source.id) && !syncingIDs.contains(source.id) {
+            let cookie = await cookieHeader(for: source.cookieDomains)
+            guard !cookie.isEmpty else { continue }
+            if await verifySession(source.id, cookie: cookie) == .signedIn {
+                await sync(source.id)
+            }
+        }
+    }
+
+    private func importData(for sourceID: String) async throws -> SourceSyncOutcome {
+        switch sourceID {
+        case "pawchive":
+            return try await importPawchive()
+        case "onlyhaven":
+            return try await importOnlyHaven()
+        case "leakgallery":
+            return try await importLeakGallery()
+        case "redgifs":
+            return try await importRedGifs()
+        case "rule34video":
+            return try await importRule34Video()
+        default:
+            return .notSignedIn()
+        }
+    }
+
+    private func markSignedOut(_ sourceID: String, source: SourceLoginDescriptor) {
+        signedInIDs.remove(sourceID)
+        profiles[sourceID] = nil
+        messages[sourceID] = nil
+        if sourceID == "redgifs" { redGifsCache = nil }
+        errors[sourceID] = "Sign in to \(source.title) to import your favorites, likes and creators."
+        persistSignedIn()
+        persistProfiles()
+        persistMessages()
     }
 
     /// Signs out and clears the site cookies for this source. Imported items stay in Library.
@@ -255,13 +448,43 @@ final class SourceAccountStore: ObservableObject {
 
     // MARK: - RedGifs account token (used by the Feed tab too)
 
+    func invalidateRedGifsToken() {
+        redGifsCache = nil
+    }
+
     /// Exchanges the RedGifs browser login cookie for an account API token.
     func redGifsIDToken() async -> String? {
-        if let cache = redGifsCache, Date() < cache.expiry, !cache.token.isEmpty {
+        let cookie = await redGifsAuthCookie()
+        guard !cookie.isEmpty else {
+            redGifsCache = nil
+            return nil
+        }
+        if let cache = redGifsCache, Date() < cache.expiry, cache.cookie == cookie, !cache.token.isEmpty {
             return cache.token
         }
-        let cookie = await cookieHeader(for: ["redgifs.com"])
-        guard !cookie.isEmpty else { return nil }
+        let result = await requestRedGifsToken(cookie: cookie)
+        return result.token
+    }
+
+    private func verifyRedGifs() async -> SourceSessionState {
+        let cookie = await redGifsAuthCookie()
+        guard !cookie.isEmpty else {
+            redGifsCache = nil
+            return .signedOut
+        }
+        if let cache = redGifsCache, Date() < cache.expiry, cache.cookie == cookie, !cache.token.isEmpty {
+            return .signedIn
+        }
+        let result = await requestRedGifsToken(cookie: cookie)
+        return result.state
+    }
+
+    /// Cookies a browser would send to the RedGifs sign-in service (auth2.redgifs.com).
+    private func redGifsAuthCookie() async -> String {
+        await cookieHeader(for: ["redgifs.com"], host: "auth2.redgifs.com")
+    }
+
+    private func requestRedGifsToken(cookie: String) async -> (state: SourceSessionState, token: String?) {
         let body = "client_id=e06c34dac7654821bcb37e0393b54350&grant_type=refresh_token".data(using: .utf8)
         let headers = [
             "Cookie": cookie,
@@ -271,14 +494,29 @@ final class SourceAccountStore: ObservableObject {
             "Referer": "https://www.redgifs.com/",
             "Accept": "application/json"
         ]
-        guard let result = try? await fetch("https://auth2.redgifs.com/oauth2/token", headers: headers, method: "POST", body: body),
-              result.status == 200,
-              let object = jsonObject(result.data) as? [String: Any],
-              let token = object["id_token"] as? String, !token.isEmpty else {
-            return nil
+        do {
+            let result = try await fetch(
+                "https://auth2.redgifs.com/oauth2/token",
+                headers: headers,
+                method: "POST",
+                body: body,
+                userAgent: descriptor("redgifs")?.userAgent
+            )
+            if result.status == 200,
+               let object = jsonObject(result.data) as? [String: Any],
+               let token = object["id_token"] as? String,
+               !token.isEmpty {
+                redGifsCache = RedGifsTokenCache(token: token, expiry: Date().addingTimeInterval(50 * 60), cookie: cookie)
+                return (.signedIn, token)
+            }
+            redGifsCache = nil
+            if result.status == 400 || result.status == 401 || result.status == 403 {
+                return (.signedOut, nil)
+            }
+            return (.unreachable, nil)
+        } catch {
+            return (.unreachable, nil)
         }
-        redGifsCache = (token, Date().addingTimeInterval(50 * 60))
-        return token
     }
 
     // MARK: - Cookies
@@ -304,10 +542,33 @@ final class SourceAccountStore: ObservableObject {
         return value == target || value.hasSuffix("." + target)
     }
 
-    private func cookieHeader(for domains: [String]) async -> String {
-        await cookies(for: domains)
-            .map { "\($0.name)=\($0.value)" }
-            .joined(separator: "; ")
+    private func cookieHeader(for domains: [String], host: String? = nil) async -> String {
+        let list = await cookies(for: domains)
+        if let host = host {
+            let filtered = list.filter { domainApplies($0.domain, host: host) }
+            return header(from: filtered)
+        }
+        return header(from: list)
+    }
+
+    private func domainApplies(_ cookieDomain: String, host: String) -> Bool {
+        let value = cookieDomain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let target = host.lowercased()
+        return value == target || target.hasSuffix("." + value)
+    }
+
+    private func header(from list: [HTTPCookie]) -> String {
+        let now = Date()
+        let sorted = list.sorted { ($0.domain.count + $0.path.count) > ($1.domain.count + $1.path.count) }
+        var seen = Set<String>()
+        var parts: [String] = []
+        for cookie in sorted {
+            guard !cookie.value.isEmpty else { continue }
+            if let expires = cookie.expiresDate, expires <= now { continue }
+            guard seen.insert(cookie.name).inserted else { continue }
+            parts.append(cookie.name + "=" + cookie.value)
+        }
+        return parts.joined(separator: "; ")
     }
 
     private func deleteCookies(for domains: [String]) async {
@@ -328,7 +589,8 @@ final class SourceAccountStore: ObservableObject {
         _ urlString: String,
         headers: [String: String] = [:],
         method: String = "GET",
-        body: Data? = nil
+        body: Data? = nil,
+        userAgent: String? = nil
     ) async throws -> (status: Int, data: Data, finalURL: URL) {
         guard let url = URL(string: urlString) else {
             throw SourceError.parsing("Source account link")
@@ -336,7 +598,7 @@ final class SourceAccountStore: ObservableObject {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
         request.httpMethod = method
         request.httpBody = body
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(userAgent ?? Self.userAgent, forHTTPHeaderField: "User-Agent")
         for (name, value) in headers {
             request.setValue(value, forHTTPHeaderField: name)
         }
@@ -384,21 +646,21 @@ final class SourceAccountStore: ObservableObject {
         return rows
     }
 
-    // MARK: - Pawchive
+    // MARK: - Pawchive import
 
-    private func syncPawchive() async throws -> SourceSyncOutcome {
+    private func importPawchive() async throws -> SourceSyncOutcome {
         let cookie = await cookieHeader(for: ["pawchive.pw"])
         guard !cookie.isEmpty else { return .notSignedIn() }
         let result = try await fetch("https://pawchive.pw/favorites", headers: [
             "Cookie": cookie,
             "Accept": "text/html,application/xhtml+xml"
-        ])
+        ], userAgent: descriptor("pawchive")?.userAgent)
         guard result.status == 200, !result.finalURL.path.contains("login") else {
             return .notSignedIn()
         }
         let html = String(data: result.data, encoding: .utf8) ?? ""
         guard let doc = HTML.document(html, baseURL: "https://pawchive.pw/") else {
-            return .notSignedIn("Pawchive sent a page that could not be read.")
+            return SourceSyncOutcome(verified: true, message: "Signed in. Pawchive favorites could not be read yet.")
         }
         let base = URL(string: "https://pawchive.pw/")
         var creators: [String: CreatorItem] = [:]
@@ -438,22 +700,22 @@ final class SourceAccountStore: ObservableObject {
         return SourceSyncOutcome(verified: true, creators: list)
     }
 
-    // MARK: - OnlyHaven
+    // MARK: - OnlyHaven import
 
-    private func syncOnlyHaven() async throws -> SourceSyncOutcome {
+    private func importOnlyHaven() async throws -> SourceSyncOutcome {
         let cookie = await cookieHeader(for: ["cum.st"])
         guard !cookie.isEmpty else { return .notSignedIn() }
         let result = try await fetch("https://cum.st/api/v1/bookmarks", headers: [
             "Cookie": cookie,
             "Accept": "application/json",
             "Referer": "https://cum.st/"
-        ])
+        ], userAgent: descriptor("onlyhaven")?.userAgent)
         if result.status == 401 || result.status == 403 || result.finalURL.path.contains("signin") {
             return .notSignedIn()
         }
         guard result.status == 200 else { throw SourceError.http(result.status) }
         guard let root = jsonObject(result.data) else {
-            return .notSignedIn("OnlyHaven sent a response that could not be read.")
+            return SourceSyncOutcome(verified: true, message: "Signed in. OnlyHaven bookmarks could not be read yet.")
         }
         let rows = rowsFromJSON(root)
         var creators: [String: CreatorItem] = [:]
@@ -488,9 +750,9 @@ final class SourceAccountStore: ObservableObject {
         return SourceSyncOutcome(verified: true, creators: list)
     }
 
-    // MARK: - LeakGallery
+    // MARK: - LeakGallery import
 
-    private func syncLeakGallery() async throws -> SourceSyncOutcome {
+    private func importLeakGallery() async throws -> SourceSyncOutcome {
         let cookieList = await cookies(for: ["leakgallery.com"])
         guard let token = cookieList.first(where: { $0.name == "connected" })?.value, !token.isEmpty else {
             return .notSignedIn()
@@ -501,30 +763,22 @@ final class SourceAccountStore: ObservableObject {
             "Origin": "https://leakgallery.com",
             "Referer": "https://leakgallery.com/"
         ]
+        let userAgent = descriptor("leakgallery")?.userAgent
         var items: [MediaItem] = []
-        var creators: [CreatorItem] = []
-        var verified = false
-        for type in ["video", "videos", "post", "posts", "media", "medias", "creator", "creators", "profile", "profiles"] {
-            guard let result = try? await fetch("https://api.leakgallery.com/bookmarks/me/\(type)?folder=all", headers: headers) else { continue }
-            if result.status == 401 { return .notSignedIn() }
-            guard result.status == 200, let root = jsonObject(result.data) else { continue }
-            verified = true
-            let rows = rowsFromJSON(root)
-            if type.contains("creator") || type.contains("profile") {
-                creators.append(contentsOf: leakCreators(from: rows))
-            } else {
-                items.append(contentsOf: leakItems(from: rows))
-            }
+        let creators: [CreatorItem] = []
+        for page in [1, 2] {
+            guard let result = try? await fetch("https://api.leakgallery.com/bookmarks/me/\(page)?folder=all", headers: headers, userAgent: userAgent) else { break }
+            if result.status == 401 || result.status == 403 { return .notSignedIn() }
+            guard result.status == 200, let root = jsonObject(result.data) else { break }
+            let pageItems = leakItems(from: rowsFromJSON(root))
+            items.append(contentsOf: pageItems)
+            if pageItems.count < 20 { break }
         }
-        if let liked = try? await fetch("https://api.leakgallery.com/likes/me-media-like/1", headers: headers) {
-            if liked.status == 401 { return .notSignedIn() }
+        if let liked = try? await fetch("https://api.leakgallery.com/likes/me-media-like/1", headers: headers, userAgent: userAgent) {
+            if liked.status == 401 || liked.status == 403 { return .notSignedIn() }
             if liked.status == 200, let root = jsonObject(liked.data) {
-                verified = true
                 items.append(contentsOf: leakItems(from: rowsFromJSON(root)))
             }
-        }
-        guard verified else {
-            return .notSignedIn("LeakGallery sign-in could not be checked. Sign in again.")
         }
         var seenItems = Set<String>()
         let uniqueItems = items.filter { seenItems.insert($0.id).inserted }
@@ -538,104 +792,104 @@ final class SourceAccountStore: ObservableObject {
 
     private func leakItems(from rows: [[String: Any]]) -> [MediaItem] {
         let base = URL(string: "https://leakgallery.com/")
+        let cdn = "https://cdn.leakgallery.com/"
         var result: [MediaItem] = []
         var seen = Set<String>()
         for row in rows {
             if row["attachments"] != nil || row["variants"] != nil { continue }
-            var mediaRaw = string(row, ["mediaUrl", "media_url", "fileUrl", "file_url", "videoUrl", "video_url", "url", "src", "media", "link", "path"])
-            if let media = row["media"] as? [String: Any] {
-                let nested = string(media, ["url", "src", "file", "link", "path", "mediaUrl", "media_url"])
-                if !nested.isEmpty { mediaRaw = nested }
+            let mediaRow = (row["media"] as? [String: Any]) ?? row
+            var mediaRaw = string(mediaRow, ["file_path", "mediaUrl", "media_url", "fileUrl", "file_url", "videoUrl", "video_url", "url", "src", "media", "link", "path"])
+            if mediaRaw.isEmpty, let media = row["media"] as? [String: Any] {
+                mediaRaw = string(media, ["file_path", "url", "src", "file", "link", "path", "mediaUrl", "media_url"])
             }
-            guard let media = normalizeURL(mediaRaw, base: base) else { continue }
-            let idRaw = string(row, ["id", "_id", "mediaId", "media_id", "itemId", "item_id"])
-            let key = "leakgallery|" + (idRaw.isEmpty ? media : idRaw)
+            guard !mediaRaw.isEmpty else { continue }
+            var media = normalizeURL(mediaRaw, base: base)
+            if !mediaRaw.lowercased().hasPrefix("http") {
+                let cleaned = mediaRaw.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                media = mediaRaw.contains(".") ? cdn + cleaned : normalizeURL(mediaRaw, base: base)
+            }
+            guard let mediaURL = media else { continue }
+            let idRaw = string(mediaRow, ["id", "media_id", "mediaId", "_id", "itemId", "item_id"])
+            let key = "leakgallery|" + (idRaw.isEmpty ? mediaURL : idRaw)
             guard seen.insert(key).inserted else { continue }
-            let title = string(row, ["title", "name", "description", "caption", "text", "filename"])
-            let thumbRaw = string(row, ["thumbnail", "thumbnailUrl", "thumbnail_url", "poster", "thumb", "preview", "previewUrl", "image", "imageUrl"])
-            let pageRaw = string(row, ["pageUrl", "page_url", "postUrl", "post_url", "link", "url", "sourceUrl", "source_url"])
-            let duration = (row["duration"] as? NSNumber)?.doubleValue
+            let title = string(mediaRow, ["title", "name", "description", "caption", "text", "filename", "file_name"])
+            var thumbRaw = string(mediaRow, ["thumbnail_path", "thumbnailUrl", "thumbnail_url", "thumbnail", "poster", "thumb", "preview", "previewUrl", "image", "imageUrl"])
+            if !thumbRaw.lowercased().hasPrefix("http") {
+                let cleaned = thumbRaw.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if !cleaned.isEmpty { thumbRaw = cdn + cleaned }
+            }
+            let profile = row["profile"] as? [String: Any] ?? [:]
+            var username = string(mediaRow, ["profile_username", "profileUsername", "username", "creatorName", "creator_name"])
+            if username.isEmpty { username = string(profile, ["username", "name"]) }
+            if username.isEmpty { username = string(row, ["username"]) }
+            var pageRaw = string(mediaRow, ["pageUrl", "page_url", "postUrl", "post_url", "sourceUrl", "source_url"])
+            if pageRaw.isEmpty, !username.isEmpty, !idRaw.isEmpty {
+                pageRaw = "https://leakgallery.com/" + username + "/" + idRaw
+            }
+            let duration = (mediaRow["duration"] as? NSNumber)?.doubleValue
+            let isVideoFlag = (mediaRow["is_video"] as? Bool) ?? ((mediaRow["is_video"] as? NSNumber)?.boolValue)
+            let kind: MediaKind
+            if let flag = isVideoFlag {
+                kind = flag ? .video : .image
+            } else {
+                kind = isDirectImageURL(mediaURL) ? .image : .video
+            }
+            var avatarRaw = string(profile, ["avatar_path", "avatar", "avatarUrl", "avatar_url"])
+            if !avatarRaw.isEmpty, !avatarRaw.lowercased().hasPrefix("http") {
+                avatarRaw = cdn + avatarRaw.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            }
+            let creatorName = username.isEmpty ? string(mediaRow, ["author", "model", "creator"]) : username
             result.append(MediaItem(
                 id: key,
-                title: title.isEmpty ? "LeakGallery item" : title,
-                thumbnailURL: normalizeURL(thumbRaw, base: base),
+                title: title.isEmpty ? (creatorName.isEmpty ? "LeakGallery item" : creatorName) : title,
+                thumbnailURL: normalizeURL(thumbRaw, base: URL(string: cdn)) ?? normalizeURL(thumbRaw, base: base),
                 pageURL: normalizeURL(pageRaw, base: base),
-                mediaURL: media,
-                kind: isDirectImageURL(media) ? .image : .video,
+                mediaURL: mediaURL,
+                kind: kind,
                 sourceID: "leakgallery",
                 sourceName: "LeakGallery",
-                creator: string(row, ["creatorName", "creator_name", "username", "author", "model", "creator"]),
+                creator: creatorName.isEmpty ? nil : creatorName,
                 durationSeconds: duration,
-                tags: PostText.parseTags(row["tags"])
+                tags: PostText.parseTags(mediaRow["tags"])
             ))
             if result.count >= 200 { break }
         }
         return result
     }
 
-    private func leakCreators(from rows: [[String: Any]]) -> [CreatorItem] {
-        let base = URL(string: "https://leakgallery.com/")
-        var result: [CreatorItem] = []
-        var seen = Set<String>()
-        for row in rows {
-            if row["media"] != nil || row["attachments"] != nil { continue }
-            let name = string(row, ["name", "username", "creatorName", "creator_name", "displayName", "display_name", "title"])
-            let pageRaw = string(row, ["pageUrl", "page_url", "profileUrl", "profile_url", "creatorUrl", "creator_url", "url", "link"])
-            let idRaw = string(row, ["id", "_id", "creatorId", "creator_id"])
-            guard !name.isEmpty else { continue }
-            let page = normalizeURL(pageRaw, base: base) ?? (idRaw.isEmpty ? "" : "https://leakgallery.com/creators/\(idRaw)")
-            guard !page.isEmpty, page.contains("leakgallery.com"), !page.contains("/media/"), !page.contains("/videos/"), !page.contains("/posts/"), !page.contains("/bookmarks") else { continue }
-            guard seen.insert(page).inserted else { continue }
-            let avatarRaw = string(row, ["avatar", "avatarUrl", "avatar_url", "image", "imageUrl", "image_url", "thumbnail"])
-            let handle = string(row, ["username", "handle"])
-            result.append(CreatorItem(
-                name: name,
-                handle: handle.isEmpty ? nil : handle,
-                avatarURL: normalizeURL(avatarRaw, base: base),
-                pageURL: page,
-                sourceID: "leakgallery",
-                sourceName: "LeakGallery"
-            ))
-            if result.count >= 100 { break }
-        }
-        return result
-    }
+    // MARK: - RedGifs import
 
-    // MARK: - RedGifs
-
-    private func syncRedGifs() async throws -> SourceSyncOutcome {
-        guard await redGifsIDToken() != nil else {
-            return .notSignedIn("Sign in to RedGifs to import your likes and followed creators.")
-        }
-        let me = try await RedGifsService.shared.me()
-        let meRow = (me["user"] as? [String: Any]) ?? me
-        let meUsername = string(meRow, ["username", "name"])
+    private func importRedGifs() async throws -> SourceSyncOutcome {
         var profile: SourceAccountProfile?
-        if !meUsername.isEmpty {
-            let avatar = normalizeURL(
-                string(meRow, ["profileImageUrl", "profileImage", "avatar", "thumbnail"]),
-                base: URL(string: "https://www.redgifs.com/")
-            )
-            profile = SourceAccountProfile(
-                sourceID: "redgifs",
-                memberID: meUsername,
-                username: meUsername,
-                avatarURL: avatar,
-                pageURL: "https://www.redgifs.com/users/" + meUsername,
-                favoritesCount: nil,
-                subscriptionsCount: (meRow["following"] as? NSNumber)?.intValue,
-                updatedAt: Date().timeIntervalSince1970
-            )
+        if let me = try? await RedGifsService.shared.me() {
+            let meRow = (me["user"] as? [String: Any]) ?? me
+            let meUsername = string(meRow, ["username", "name", "userName"])
+            if !meUsername.isEmpty {
+                let avatar = normalizeURL(
+                    string(meRow, ["profileImageUrl", "profileImage", "avatar", "thumbnail"]),
+                    base: URL(string: "https://www.redgifs.com/")
+                )
+                profile = SourceAccountProfile(
+                    sourceID: "redgifs",
+                    memberID: meUsername,
+                    username: meUsername,
+                    avatarURL: avatar,
+                    pageURL: "https://www.redgifs.com/users/" + meUsername,
+                    favoritesCount: nil,
+                    subscriptionsCount: (meRow["following"] as? NSNumber)?.intValue,
+                    updatedAt: Date().timeIntervalSince1970
+                )
+            }
         }
         var creators: [CreatorItem] = []
         var seenCreators = Set<String>()
         var page = 1
         while page <= 3 {
-            let following = try await RedGifsService.shared.following(page: page)
+            guard let following = try? await RedGifsService.shared.following(page: page) else { break }
             for item in following.items {
-                let username = string(item, ["username"])
+                let username = string(item, ["username", "userName", "name"])
                 guard !username.isEmpty else { continue }
-                let name = string(item, ["name"])
+                let name = string(item, ["name", "username", "userName"])
                 let pageRaw = string(item, ["url"])
                 let pageURL = normalizeURL(pageRaw, base: URL(string: "https://www.redgifs.com/")) ?? "https://www.redgifs.com/users/\(username)"
                 guard seenCreators.insert(username.lowercased()).inserted else { continue }
@@ -652,27 +906,37 @@ final class SourceAccountStore: ObservableObject {
             if !following.hasMore { break }
             page += 1
         }
-        let likeIDs = try await RedGifsService.shared.likes()
-        let wanted = Array(likeIDs.prefix(120))
         var items: [MediaItem] = []
-        var cursor = 0
-        while cursor < wanted.count {
-            let batch = Array(wanted[cursor..<min(cursor + 6, wanted.count)])
-            cursor += batch.count
-            let fetched: [MediaItem] = await withTaskGroup(of: MediaItem?.self) { group in
-                for gifID in batch {
-                    group.addTask {
-                        guard let gif = try? await RedGifsService.shared.gif(id: gifID) else { return nil }
-                        return RedGifsSource.item(from: gif)
-                    }
-                }
-                var collected: [MediaItem] = []
-                for await item in group {
-                    if let item = item { collected.append(item) }
-                }
-                return collected
+        if let payload = try? await RedGifsService.shared.likesPayload() {
+            let inline = RedGifsService.gifRows(from: payload)
+            for gif in inline {
+                if let item = RedGifsSource.item(from: gif) { items.append(item) }
             }
-            items.append(contentsOf: fetched)
+            var inlineIDs = Set<String>()
+            for gif in inline {
+                let gifID = (gif["id"] as? String ?? "").lowercased()
+                if !gifID.isEmpty { inlineIDs.insert(gifID) }
+            }
+            let wanted = Array(RedGifsService.likeIDs(from: payload).filter { !inlineIDs.contains($0.lowercased()) }.prefix(120))
+            var cursor = 0
+            while cursor < wanted.count {
+                let batch = Array(wanted[cursor..<min(cursor + 6, wanted.count)])
+                cursor += batch.count
+                let fetched: [MediaItem] = await withTaskGroup(of: MediaItem?.self) { group in
+                    for gifID in batch {
+                        group.addTask {
+                            guard let gif = try? await RedGifsService.shared.gif(id: gifID) else { return nil }
+                            return RedGifsSource.item(from: gif)
+                        }
+                    }
+                    var collected: [MediaItem] = []
+                    for await item in group {
+                        if let item = item { collected.append(item) }
+                    }
+                    return collected
+                }
+                items.append(contentsOf: fetched)
+            }
         }
         var seenItems = Set<String>()
         let uniqueItems = items.filter { seenItems.insert($0.id).inserted }
@@ -682,11 +946,12 @@ final class SourceAccountStore: ObservableObject {
         return SourceSyncOutcome(verified: true, items: uniqueItems, creators: creators, profile: profile)
     }
 
-    // MARK: - Rule34Video
+    // MARK: - Rule34Video import
 
-    private func syncRule34Video() async throws -> SourceSyncOutcome {
+    private func importRule34Video() async throws -> SourceSyncOutcome {
         let cookie = await cookieHeader(for: ["rule34video.com"])
         guard !cookie.isEmpty else { return .notSignedIn() }
+        let userAgent = descriptor("rule34video")?.userAgent ?? Rule34VideoSource.userAgent
         let headers = [
             "Cookie": cookie,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -694,13 +959,10 @@ final class SourceAccountStore: ObservableObject {
             "Referer": "https://rule34video.com/",
             "Origin": "https://rule34video.com"
         ]
-        let my = try await fetch("https://rule34video.com/my/", headers: headers)
+        let my = try await fetch("https://rule34video.com/my/", headers: headers, userAgent: userAgent)
         let myHTML = String(data: my.data, encoding: .utf8) ?? ""
         let finalMy = my.finalURL.absoluteString.lowercased()
-        guard my.status == 200,
-              !finalMy.contains("login"),
-              !myHTML.contains("id=\"login_pass\""),
-              !myHTML.contains("login-required") else {
+        if my.status == 401 || finalMy.contains("login") || myHTML.contains("id=\"login_pass\"") {
             return .notSignedIn()
         }
         var memberID = Rule34VideoSource.parseMemberID(from: myHTML)
@@ -714,7 +976,7 @@ final class SourceAccountStore: ObservableObject {
         var profile: SourceAccountProfile?
         if let id = memberID {
             let memberURL = "https://rule34video.com/members/\(id)/"
-            if let member = try? await fetch(memberURL, headers: headers), member.status == 200 {
+            if let member = try? await fetch(memberURL, headers: headers, userAgent: userAgent), member.status == 200 {
                 let html = String(data: member.data, encoding: .utf8) ?? ""
                 profile = Rule34VideoSource.parseProfile(from: html, baseURL: member.finalURL.absoluteString, memberID: id)
             }
@@ -727,15 +989,15 @@ final class SourceAccountStore: ObservableObject {
         let favouriteBases: [String]
         if let id = memberID {
             favouriteBases = [
-                "https://rule34video.com/members/\(id)/favourites/videos/",
-                "https://rule34video.com/my/favourites/videos/"
+                "https://rule34video.com/my/favourites/videos/",
+                "https://rule34video.com/members/\(id)/favourites/videos/"
             ]
         } else {
             favouriteBases = ["https://rule34video.com/my/favourites/videos/"]
         }
         var loadedFavourites = false
         for baseURL in favouriteBases where !loadedFavourites {
-            guard let firstPage = try? await fetch(baseURL, headers: headers), firstPage.status == 200 else { continue }
+            guard let firstPage = try? await fetch(baseURL, headers: headers, userAgent: userAgent), firstPage.status == 200 else { continue }
             let firstHTML = String(data: firstPage.data, encoding: .utf8) ?? ""
             if firstHTML.contains("id=\"login_pass\"") || firstPage.finalURL.absoluteString.lowercased().contains("login") { continue }
             let firstPosts = Rule34VideoSource.parseCards(from: firstHTML, baseURL: firstPage.finalURL.absoluteString)
@@ -751,20 +1013,26 @@ final class SourceAccountStore: ObservableObject {
                         freshOnPage += 1
                     }
                 }
-                if freshOnPage == 0 { break }
+                if freshOnPage == 0 || page == 4 { break }
                 page += 1
-                if page > 4 { break }
-                let nextURL = baseURL + "?page=\(page)"
-                guard let next = try? await fetch(nextURL, headers: headers), next.status == 200 else { break }
-                let nextHTML = String(data: next.data, encoding: .utf8) ?? ""
-                let nextPosts = Rule34VideoSource.parseCards(from: nextHTML, baseURL: next.finalURL.absoluteString)
+                var nextPosts: [MediaPost] = []
+                for candidate in Rule34VideoSource.pageCandidates(base: baseURL, page: page) {
+                    guard let next = try? await fetch(candidate, headers: headers, userAgent: userAgent), next.status == 200 else { continue }
+                    let nextHTML = String(data: next.data, encoding: .utf8) ?? ""
+                    if nextHTML.contains("id=\"login_pass\"") { continue }
+                    let parsed = Rule34VideoSource.parseCards(from: nextHTML, baseURL: next.finalURL.absoluteString)
+                    if !parsed.isEmpty {
+                        nextPosts = parsed
+                        break
+                    }
+                }
                 if nextPosts.isEmpty { break }
                 posts = nextPosts
             }
         }
         var creators: [CreatorItem] = []
         var seenCreators = Set<String>()
-        if let subs = try? await fetch("https://rule34video.com/my/subscriptions/", headers: headers), subs.status == 200 {
+        if let subs = try? await fetch("https://rule34video.com/my/subscriptions/", headers: headers, userAgent: userAgent), subs.status == 200 {
             let html = String(data: subs.data, encoding: .utf8) ?? ""
             if let doc = HTML.document(html, baseURL: "https://rule34video.com/"), let base = URL(string: "https://rule34video.com/") {
                 for anchor in HTML.select(doc, "a[href]") {

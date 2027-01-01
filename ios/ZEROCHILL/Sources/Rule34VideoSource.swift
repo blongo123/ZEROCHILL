@@ -288,6 +288,36 @@ final class Rule34VideoSource: SourceAdapter {
         )
     }
 
+    /// Candidate links for page 2 and later of a KVS listing or member zone page.
+    static func pageCandidates(base: String, page: Int) -> [String] {
+        guard page > 1 else { return [base] }
+        guard var components = URLComponents(string: base) else { return [base] }
+        var urls: [String] = []
+        for name in ["from", "page"] {
+            var copy = components
+            var items = copy.queryItems ?? []
+            items.removeAll { $0.name == "from" || $0.name == "page" }
+            items.append(URLQueryItem(name: name, value: String(page)))
+            copy.queryItems = items
+            if let value = copy.url?.absoluteString, !urls.contains(value) {
+                urls.append(value)
+            }
+        }
+        let path = components.path.hasSuffix("/") ? components.path : components.path + "/"
+        components.path = path + String(page) + "/"
+        var items = components.queryItems ?? []
+        items.removeAll { $0.name == "from" || $0.name == "page" }
+        if items.isEmpty {
+            components.queryItems = nil
+        } else {
+            components.queryItems = items
+        }
+        if let value = components.url?.absoluteString, !urls.contains(value) {
+            urls.append(value)
+        }
+        return urls
+    }
+
     /// Request headers with the saved Rule34Video account cookies.
     private func accountHeaders(cookie: String, referer: String? = nil) -> [String: String] {
         var headers = requestHeaders()
@@ -319,34 +349,52 @@ final class Rule34VideoSource: SourceAdapter {
     /// Signed-in favourites list at /my/favourites/videos/ with sorting and paging.
     func accountFavourites(page: Int, sort: Rule34Sort = .latest) async throws -> MediaPostPage {
         let safePage = max(1, page)
-        let suffix = safePage <= 1 ? "" : "?page=\(safePage)"
-        var url = base + "/my/favourites/videos/" + suffix
+        var baseURL = base + "/my/favourites/videos/"
         if sort != .relevance, sort != .latest {
-            url += (suffix.isEmpty ? "?" : "&") + "sort_by=" + sort.queryValue
+            baseURL += "?sort_by=" + sort.queryValue
         }
-        let result = try await accountFetchHTML(url)
-        let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
-        let info = Rule34VideoSource.parsePageInfo(from: result.html, page: safePage, posts: posts)
-        let hasMore = info.hasMore || (info.totalPages == nil && posts.count >= 20)
-        return MediaPostPage(posts: posts, hasMore: hasMore && !posts.isEmpty, total: info.total, totalPages: info.totalPages, notice: info.notice)
+        var lastError: Error = SourceError.parsing("Rule34Video favourites")
+        for candidate in Rule34VideoSource.pageCandidates(base: baseURL, page: safePage) {
+            do {
+                let result = try await accountFetchHTML(candidate)
+                let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
+                if safePage > 1 && posts.isEmpty { continue }
+                let info = Rule34VideoSource.parsePageInfo(from: result.html, page: safePage, posts: posts)
+                let hasMore = info.hasMore || (info.totalPages == nil && posts.count >= 20)
+                return MediaPostPage(posts: posts, hasMore: hasMore && !posts.isEmpty, total: info.total, totalPages: info.totalPages, notice: info.notice)
+            } catch {
+                lastError = error
+                if let sourceError = error as? SourceError, case .blocked = sourceError { throw error }
+            }
+        }
+        throw lastError
     }
 
     /// The signed-in For you page. Logged out it returns the site's popular this week list.
     func accountForYou(page: Int = 1) async throws -> MediaPostPage {
         let safePage = max(1, page)
-        var url = base + "/for-you/"
-        if safePage > 1 { url += "?page=\(safePage)" }
-        let result: (html: String, finalURL: URL)
+        let baseURL = base + "/for-you/"
         let cookie = await accountCookie()
-        if cookie.isEmpty {
-            let fetched = try await fetchHTML(url)
-            result = (fetched.html, fetched.finalURL)
-        } else {
-            result = try await accountFetchHTML(url)
+        var lastError: Error = SourceError.parsing("Rule34Video For you")
+        for candidate in Rule34VideoSource.pageCandidates(base: baseURL, page: safePage) {
+            do {
+                let result: (html: String, finalURL: URL)
+                if cookie.isEmpty {
+                    let fetched = try await fetchHTML(candidate)
+                    result = (fetched.html, fetched.finalURL)
+                } else {
+                    result = try await accountFetchHTML(candidate)
+                }
+                let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
+                if safePage > 1 && posts.isEmpty { continue }
+                let info = Rule34VideoSource.parsePageInfo(from: result.html, page: safePage, posts: posts)
+                return MediaPostPage(posts: posts, hasMore: info.hasMore && !posts.isEmpty, total: info.total, totalPages: info.totalPages, notice: info.notice)
+            } catch {
+                lastError = error
+                if let sourceError = error as? SourceError, case .blocked = sourceError { throw error }
+            }
         }
-        let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
-        let info = Rule34VideoSource.parsePageInfo(from: result.html, page: safePage, posts: posts)
-        return MediaPostPage(posts: posts, hasMore: info.hasMore && !posts.isEmpty, total: info.total, totalPages: info.totalPages, notice: info.notice)
+        throw lastError
     }
 
     /// Adds or removes one video from the signed-in Rule34Video favourites list.

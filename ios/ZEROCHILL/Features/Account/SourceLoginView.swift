@@ -2,8 +2,9 @@ import SwiftUI
 import WebKit
 
 /// In-app browser sheet for signing in to one source website. Cookies are kept
-/// in the default WebKit data store. When the website returns to a signed-in
-/// page after login, the sheet closes by itself so the app can sync the account.
+/// in the default WebKit data store. The sheet checks the website session while
+/// it is open and closes by itself once the source confirms the login, so the
+/// app can sync the account.
 struct SourceLoginView: View {
     let descriptor: SourceLoginDescriptor
     var onSignedIn: (() -> Void)? = nil
@@ -20,6 +21,10 @@ struct SourceLoginView: View {
                     userAgent: descriptor.userAgent,
                     cookieDomains: descriptor.cookieDomains,
                     isLoading: $isLoading,
+                    verifySession: {
+                        let state = await SourceAccountStore.shared.verifySession(descriptor.id)
+                        return state == .signedIn
+                    },
                     onSignedIn: {
                         onSignedIn?()
                         dismiss()
@@ -70,10 +75,16 @@ struct LoginWebView: UIViewRepresentable {
     let userAgent: String
     let cookieDomains: [String]
     @Binding var isLoading: Bool
+    var verifySession: () async -> Bool = { false }
     var onSignedIn: () -> Void = {}
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isLoading: $isLoading, cookieDomains: cookieDomains, onSignedIn: onSignedIn)
+        Coordinator(
+            isLoading: $isLoading,
+            cookieDomains: cookieDomains,
+            verifySession: verifySession,
+            onSignedIn: onSignedIn
+        )
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -94,13 +105,24 @@ struct LoginWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         private let isLoading: Binding<Bool>
         private let cookieDomains: [String]
+        private let verifySession: () async -> Bool
         private let onSignedIn: () -> Void
         private var didNotify = false
-        private var checkToken = 0
+        private var isChecking = false
+        private var isPolling = false
+        private var lastCheck = Date.distantPast
+        private var lastSignature = ""
+        private var pollGeneration = 0
 
-        init(isLoading: Binding<Bool>, cookieDomains: [String], onSignedIn: @escaping () -> Void) {
+        init(
+            isLoading: Binding<Bool>,
+            cookieDomains: [String],
+            verifySession: @escaping () async -> Bool,
+            onSignedIn: @escaping () -> Void
+        ) {
             self.isLoading = isLoading
             self.cookieDomains = cookieDomains
+            self.verifySession = verifySession
             self.onSignedIn = onSignedIn
         }
 
@@ -110,8 +132,7 @@ struct LoginWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isLoading.wrappedValue = false
-            checkIfSignedIn(webView)
-            scheduleCookieCheck(webView)
+            startPolling(webView)
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -122,55 +143,99 @@ struct LoginWebView: UIViewRepresentable {
             isLoading.wrappedValue = false
         }
 
-        private func isLoginPage(_ url: URL?) -> Bool {
-            guard let url = url else { return true }
-            let path = url.path.lowercased()
-            let banned = ["login", "signin", "sign-in", "signup", "sign-up", "register", "reset", "forgot", "auth", "oauth", "verify"]
-            for part in banned where path.contains(part) { return true }
-            return false
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            isLoading.wrappedValue = false
+        }
+
+        private func startPolling(_ webView: WKWebView) {
+            guard !didNotify, !isPolling else { return }
+            isPolling = true
+            pollGeneration += 1
+            let token = pollGeneration
+            poll(webView, token: token)
+        }
+
+        private func poll(_ webView: WKWebView, token: Int) {
+            guard !didNotify, token == pollGeneration else {
+                isPolling = false
+                return
+            }
+            evaluate(webView) { [weak self, weak webView] in
+                guard let self = self, let webView = webView, !self.didNotify, token == self.pollGeneration else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    self.poll(webView, token: token)
+                }
+            }
+        }
+
+        private func evaluate(_ webView: WKWebView, done: @escaping () -> Void) {
+            guard !didNotify, !isChecking else {
+                done()
+                return
+            }
+            let elapsed = Date().timeIntervalSince(lastCheck)
+            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
+                guard let self = self else {
+                    done()
+                    return
+                }
+                let now = Date()
+                let live = cookies.filter { cookie in
+                    guard !cookie.value.isEmpty else { return false }
+                    if let expiry = cookie.expiresDate, expiry <= now { return false }
+                    return self.hostMatches(cookie.domain)
+                }
+                let signature = live.map { $0.name + "=" + $0.value }.sorted().joined(separator: "|")
+                DispatchQueue.main.async {
+                    guard !self.didNotify else {
+                        done()
+                        return
+                    }
+                    guard !signature.isEmpty else {
+                        self.lastCheck = Date()
+                        done()
+                        return
+                    }
+                    let changed = signature != self.lastSignature
+                    // The site can keep the same cookie names after an in-page login,
+                    // so also check again every few seconds while the sheet is open.
+                    if !changed && elapsed < 2.5 {
+                        done()
+                        return
+                    }
+                    self.lastSignature = signature
+                    self.lastCheck = Date()
+                    self.isChecking = true
+                    Task { @MainActor [weak self] in
+                        guard let self = self else {
+                            done()
+                            return
+                        }
+                        guard !self.didNotify else {
+                            self.isChecking = false
+                            done()
+                            return
+                        }
+                        let signedIn = await self.verifySession()
+                        self.isChecking = false
+                        if signedIn && !self.didNotify {
+                            self.didNotify = true
+                            self.pollGeneration += 1
+                            self.onSignedIn()
+                        }
+                        done()
+                    }
+                }
+            }
         }
 
         private func hostMatches(_ host: String) -> Bool {
-            let value = host.lowercased()
+            let value = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
             for domain in cookieDomains {
                 let target = domain.lowercased()
                 if value == target || value.hasSuffix("." + target) { return true }
             }
             return false
-        }
-
-        private func checkIfSignedIn(_ webView: WKWebView) {
-            guard !didNotify, let url = webView.url, let host = url.host, hostMatches(host) else { return }
-            guard !isLoginPage(url) else { return }
-            let token = checkToken
-            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
-                DispatchQueue.main.async {
-                    guard let self = self, !self.didNotify, self.checkToken == token else { return }
-                    let hasSession = cookies.contains { cookie in
-                        let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-                        let matches = self.cookieDomains.contains { target in
-                            domain == target || domain.hasSuffix("." + target)
-                        }
-                        return matches && !cookie.value.isEmpty
-                    }
-                    guard hasSession else { return }
-                    self.didNotify = true
-                    self.onSignedIn()
-                }
-            }
-        }
-
-        private func scheduleCookieCheck(_ webView: WKWebView) {
-            guard !didNotify else { return }
-            checkToken += 1
-            let token = checkToken
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self, weak webView] in
-                guard let self = self, let webView = webView, !self.didNotify, self.checkToken == token else { return }
-                self.checkIfSignedIn(webView)
-                if !self.didNotify {
-                    self.scheduleCookieCheck(webView)
-                }
-            }
         }
     }
 }

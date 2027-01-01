@@ -53,6 +53,7 @@ struct SourceAccountsView: View {
         .background(theme.palette.background.ignoresSafeArea())
         .navigationTitle("Source Logins")
         .navigationBarTitleDisplayMode(.inline)
+        .task { await store.restoreSessions() }
         .sheet(item: $loginSource, onDismiss: {
             guard let id = pendingSyncID else { return }
             pendingSyncID = nil

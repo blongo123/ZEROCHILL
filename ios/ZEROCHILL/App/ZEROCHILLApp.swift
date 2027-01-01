@@ -5,6 +5,7 @@ import SwiftData
 @main
 struct ZEROCHILLApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
     private let container: ModelContainer
     @StateObject private var settings = AppSettings()
     @StateObject private var theme = AppTheme()
@@ -24,6 +25,14 @@ struct ZEROCHILLApp: App {
                 .environmentObject(theme)
                 .preferredColorScheme(.dark)
                 .tint(theme.palette.accent)
+                .task { await SourceAccountStore.shared.restoreSessions() }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        Task { @MainActor in
+                            await SourceAccountStore.shared.restoreSessions()
+                        }
+                    }
+                }
         }
         .modelContainer(container)
     }
