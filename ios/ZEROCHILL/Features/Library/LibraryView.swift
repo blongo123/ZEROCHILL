@@ -2,33 +2,33 @@ import SwiftUI
 
 /// Sections of the Library tab.
 enum LibrarySection: String, CaseIterable, Identifiable {
+    case creators
     case favorites
     case watchLater
     case history
     case collections
-    case creators
     case downloads
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .creators: return "Creators"
         case .favorites: return "Favorites"
         case .watchLater: return "Watch Later"
         case .history: return "History"
         case .collections: return "Collections"
-        case .creators: return "Creators"
         case .downloads: return "Downloads"
         }
     }
 
     var icon: String {
         switch self {
+        case .creators: return "star.fill"
         case .favorites: return "heart.fill"
         case .watchLater: return "clock.fill"
         case .history: return "clock.arrow.circlepath"
         case .collections: return "folder.fill"
-        case .creators: return "star.fill"
         case .downloads: return "arrow.down.circle.fill"
         }
     }
@@ -52,7 +52,7 @@ struct LibraryTab: View {
     @EnvironmentObject private var theme: AppTheme
     @StateObject private var library = LibraryStore.shared
 
-    @State private var section: LibrarySection = .favorites
+    @State private var section: LibrarySection = .creators
     @State private var playback: PlaybackRequest?
     @State private var viewerItem: MediaItem?
     @State private var openCreator: CreatorItem?
@@ -95,6 +95,11 @@ struct LibraryTab: View {
             }
             .navigationDestination(item: $openCollection) { collection in
                 CollectionDetailView(collection: collection)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .zeroChillTabSelected)) { note in
+            if (note.object as? String) == AppTab.library.rawValue {
+                section = .creators
             }
         }
         .fullScreenCover(item: $playback) { request in

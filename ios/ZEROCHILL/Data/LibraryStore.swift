@@ -326,6 +326,28 @@ final class LibraryStore: ObservableObject {
         fetch(FavoriteCreator.self, sortBy: [SortDescriptor(\FavoriteCreator.name, order: .forward)])
     }
 
+    // MARK: - Source account imports
+
+    /// Adds synced favorites or likes that are not in the list yet. Returns how many were added.
+    @discardableResult
+    func importSyncedItems(_ items: [MediaItem], list: SavedList = .favorites) -> Int {
+        var added = 0
+        for item in items where !isSaved(itemID: item.id, list: list) {
+            if toggleSave(item, list: list) { added += 1 }
+        }
+        return added
+    }
+
+    /// Adds synced creators that are not favorite creators yet. Returns how many were added.
+    @discardableResult
+    func importSyncedCreators(_ creators: [CreatorItem]) -> Int {
+        var added = 0
+        for creator in creators where !isFavoriteCreator(creator.id) {
+            if toggleFavoriteCreator(creator) { added += 1 }
+        }
+        return added
+    }
+
     // MARK: - Recent searches
 
     func recordSearch(_ query: String) {

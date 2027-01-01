@@ -23,6 +23,8 @@ final class AppSettings: ObservableObject {
         static let ageConfirmed = "zc.settings.ageConfirmed"
         static let ageConfirmedAt = "zc.settings.ageConfirmedAt"
         static let onboardingDone = "zc.settings.onboardingDone"
+        static let welcomeSeen = "zc.settings.welcomeSeen"
+        static let creatorHiddenSources = "zc.settings.creatorHiddenSources"
         static let gridColumns = "zc.settings.gridColumns"
         static let autoplayFeed = "zc.settings.autoplayFeed"
         static let preloadFeed = "zc.settings.preloadFeed"
@@ -49,6 +51,16 @@ final class AppSettings: ObservableObject {
     /// True after the onboarding pages are finished.
     @Published var didCompleteOnboarding: Bool {
         didSet { defaults.set(didCompleteOnboarding, forKey: Keys.onboardingDone) }
+    }
+
+    /// True after the first tab was tapped on the welcome page.
+    @Published var didSeeWelcome: Bool {
+        didSet { defaults.set(didSeeWelcome, forKey: Keys.welcomeSeen) }
+    }
+
+    /// Sources turned off for one creator only, keyed by creator name key.
+    @Published var creatorHiddenSources: [String: [String]] {
+        didSet { defaults.set(creatorHiddenSources, forKey: Keys.creatorHiddenSources) }
     }
 
     /// Gallery grid columns for OnlyFap and Library (2 or 3).
@@ -90,7 +102,8 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(feedMuted, forKey: Keys.feedAutoplayMuted) }
     }
 
-    /// Source ids the user turned off. Browsing hides these sources everywhere.
+    /// Source ids the user turned off everywhere from Settings. The creator
+    /// page has its own per-creator list in `creatorHiddenSources`.
     @Published var hiddenSourceIDs: Set<String> {
         didSet { defaults.set(Array(hiddenSourceIDs).sorted(), forKey: Keys.hiddenSources) }
     }
@@ -100,6 +113,9 @@ final class AppSettings: ObservableObject {
         ageConfirmed = defaults.bool(forKey: Keys.ageConfirmed)
         ageConfirmedAt = defaults.double(forKey: Keys.ageConfirmedAt)
         didCompleteOnboarding = defaults.bool(forKey: Keys.onboardingDone)
+        didSeeWelcome = defaults.bool(forKey: Keys.welcomeSeen)
+        let storedCreatorSources = defaults.dictionary(forKey: Keys.creatorHiddenSources) ?? [:]
+        creatorHiddenSources = storedCreatorSources.compactMapValues { $0 as? [String] }
         let columns = defaults.integer(forKey: Keys.gridColumns)
         gridColumns = (columns == 2 || columns == 3) ? columns : 2
         autoplayFeed = defaults.object(forKey: Keys.autoplayFeed) as? Bool ?? true
@@ -136,6 +152,43 @@ final class AppSettings: ObservableObject {
         Set(UserDefaults.standard.stringArray(forKey: Keys.hiddenSources) ?? [])
     }
 
+    /// Stable key for per-creator source choices.
+    nonisolated static func creatorKey(for creator: CreatorItem) -> String {
+        let key = CreatorItem.nameKey(creator.name)
+        return key.isEmpty ? creator.id : key
+    }
+
+    /// True when the source is on for this creator's page.
+    func isSourceEnabled(_ id: String, forCreator key: String) -> Bool {
+        !(creatorHiddenSources[key] ?? []).contains(id)
+    }
+
+    /// Turns one source on or off for this creator only.
+    func setSource(_ id: String, enabled: Bool, forCreator key: String) {
+        var list = creatorHiddenSources[key] ?? []
+        if enabled {
+            list.removeAll { $0 == id }
+        } else if !list.contains(id) {
+            list.append(id)
+        }
+        var next = creatorHiddenSources
+        if list.isEmpty {
+            next.removeValue(forKey: key)
+        } else {
+            next[key] = list.sorted()
+        }
+        if next != creatorHiddenSources {
+            creatorHiddenSources = next
+        }
+    }
+
+    /// Source ids turned off for one creator, read without an AppSettings instance.
+    static func userHiddenSourceIDs(forCreator key: String) -> Set<String> {
+        let stored = UserDefaults.standard.dictionary(forKey: "zc.settings.creatorHiddenSources") ?? [:]
+        guard let list = stored[key] as? [String] else { return [] }
+        return Set(list)
+    }
+
     /// Sources with creator or feed browsing that can be switched on and off.
     static let sourceChoices: [SourceChoice] = [
         SourceChoice(id: "pawchive", title: "Pawchive", subtitle: "Creator search, posts and tags"),
@@ -144,14 +197,16 @@ final class AppSettings: ObservableObject {
         SourceChoice(id: "coomerfans", title: "CoomerFans", subtitle: "Creator search and posts")
     ]
 
-    /// Forgets the age gate and onboarding, for testing the first launch.
+    /// Forgets the age gate, onboarding and welcome page, for testing the first launch.
     func resetOnboarding() {
         defaults.removeObject(forKey: Keys.ageConfirmed)
         defaults.removeObject(forKey: Keys.ageConfirmedAt)
         defaults.removeObject(forKey: Keys.onboardingDone)
+        defaults.removeObject(forKey: Keys.welcomeSeen)
         ageConfirmed = false
         ageConfirmedAt = 0
         didCompleteOnboarding = false
+        didSeeWelcome = false
     }
 }
 

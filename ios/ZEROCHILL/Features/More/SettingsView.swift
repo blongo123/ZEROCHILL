@@ -264,7 +264,7 @@ struct SettingsView: View {
 
     private var sourcesSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SectionTitle(title: "Sources", subtitle: "Turn sources on or off everywhere")
+            SectionTitle(title: "Sources", subtitle: "Turn sources on or off for the whole app")
             SourceToggleList()
             Text("Turned-off sources are hidden in OnlyFap, Spotlight, feeds and creator pages.")
                 .font(theme.font(size: 11))
@@ -295,17 +295,17 @@ struct SettingsView: View {
     private var maintenanceSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             if matches("reset onboarding age gate first launch") {
-                SectionTitle(title: "First launch", subtitle: "Age gate and onboarding")
+                SectionTitle(title: "First launch", subtitle: "Age gate and welcome page")
                 Button {
                     settings.resetOnboarding()
                     theme.successFeedback()
                 } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Reset age gate and onboarding")
+                            Text("Reset age gate and welcome page")
                                 .font(theme.font(size: 14, weight: .semibold))
                                 .foregroundStyle(theme.palette.textPrimary)
-                            Text("Shows the 18+ gate and onboarding again on the next start")
+                            Text("Shows the 18+ gate and welcome page again on the next start")
                                 .font(theme.font(size: 12))
                                 .foregroundStyle(theme.palette.textSecondary)
                         }

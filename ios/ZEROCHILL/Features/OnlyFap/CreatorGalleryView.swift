@@ -108,6 +108,9 @@ struct CreatorGalleryView: View {
         .onChange(of: settings.hiddenSourceIDs) { _, _ in
             Task { await store.sourcesDidChange() }
         }
+        .onChange(of: settings.creatorHiddenSources) { _, _ in
+            Task { await store.sourcesDidChange() }
+        }
         .sheet(isPresented: $showFilters) {
             PostFilterSheet(request: $request, tagOptions: store.tagList.map { $0.tag })
                 .presentationDetents([.large])
@@ -206,22 +209,25 @@ struct CreatorGalleryView: View {
 
     // MARK: - Sources
 
-    /// One tap turns a source off or back on. The choice is saved and applies
-    /// to every source list, so turning Pawchive off shows only the posts from
-    /// OnlyHaven, LeakGallery and CoomerFans here and in the other tabs.
+    private var creatorSourceKey: String {
+        AppSettings.creatorKey(for: creator)
+    }
+
+    /// One tap turns a source off or back on for this creator's page only.
+    /// The choice is saved per creator and does not change other creators or tabs.
     private var sourceFilterBar: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Sources · tap to turn off or on everywhere")
+            Text("Sources · tap to turn off or on for this creator")
                 .font(theme.font(size: 11, weight: .semibold))
                 .foregroundStyle(theme.palette.textMuted)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(AppSettings.sourceChoices) { choice in
-                        let isOn = settings.isSourceEnabled(choice.id)
+                        let isOn = settings.isSourceEnabled(choice.id, forCreator: creatorSourceKey)
                         let name = SourceRegistry.shared.adapter(id: choice.id)?.displayName ?? choice.title
                         Button {
                             theme.tapFeedback()
-                            settings.setSource(choice.id, enabled: !isOn)
+                            settings.setSource(choice.id, enabled: !isOn, forCreator: creatorSourceKey)
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
@@ -243,7 +249,7 @@ struct CreatorGalleryView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(isOn ? "Turn \(name) off" : "Turn \(name) on")
+                        .accessibilityLabel(isOn ? "Turn \(name) off for \(creator.name)" : "Turn \(name) on for \(creator.name)")
                         .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : [.isButton])
                     }
                 }

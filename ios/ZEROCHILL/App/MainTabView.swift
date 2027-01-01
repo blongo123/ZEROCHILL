@@ -1,7 +1,13 @@
 import SwiftUI
 
+extension Notification.Name {
+    /// Posted when a tab is tapped, with the tab raw value as the object.
+    static let zeroChillTabSelected = Notification.Name("zc.tabSelected")
+}
+
 enum AppTab: String, CaseIterable, Identifiable {
-    case home
+    case feed
+    case r34v
     case shows
     case onlyfap
     case spotlight
@@ -12,7 +18,8 @@ enum AppTab: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .home: return "Home"
+        case .feed: return "Feed"
+        case .r34v: return "R34V"
         case .shows: return "Shows"
         case .onlyfap: return "OnlyFap"
         case .spotlight: return "Spotlight"
@@ -23,7 +30,8 @@ enum AppTab: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
-        case .home: return "play.square.stack.fill"
+        case .feed: return "flame.fill"
+        case .r34v: return "film.fill"
         case .shows: return "tv.fill"
         case .onlyfap: return "person.2.crop.square.stack.fill"
         case .spotlight: return "magnifyingglass"
@@ -33,14 +41,18 @@ enum AppTab: String, CaseIterable, Identifiable {
     }
 }
 
-/// Root shell with the six ZEROCHILL tabs and a floating glass tab bar.
+/// Root shell with the ZEROCHILL tabs and a floating glass tab bar.
 /// Tab roots stay alive once opened so navigation and scroll state survive tab switches.
+/// On a first launch the welcome page takes the content area; tapping any tab opens
+/// that tab and the welcome page never comes back.
 struct MainTabView: View {
     @EnvironmentObject private var theme: AppTheme
+    @EnvironmentObject private var settings: AppSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var selected: AppTab = .home
-    @State private var visited: Set<AppTab> = [.home]
+    @State private var selected: AppTab?
+    @State private var visited: Set<AppTab> = []
+    @State private var didStart = false
 
     var body: some View {
         // The page content and the tab bar are stacked, not overlaid.
@@ -48,27 +60,40 @@ struct MainTabView: View {
         // is hidden behind it and no extra bottom inset is needed.
         VStack(spacing: 0) {
             ZStack {
-                tabRoot(.home) { HomeTab() }
-                tabRoot(.shows) { ShowsTab() }
-                tabRoot(.onlyfap) { OnlyFapTab() }
-                tabRoot(.spotlight) { SpotlightTab() }
-                tabRoot(.library) { LibraryTab() }
-                tabRoot(.more) { MoreTab() }
+                if let current = selected {
+                    tabRoot(.feed, current: current) { RedGifsTab() }
+                    tabRoot(.r34v, current: current) { Rule34VideoTab() }
+                    tabRoot(.shows, current: current) { ShowsTab() }
+                    tabRoot(.onlyfap, current: current) { OnlyFapTab() }
+                    tabRoot(.spotlight, current: current) { SpotlightTab() }
+                    tabRoot(.library, current: current) { LibraryTab() }
+                    tabRoot(.more, current: current) { MoreTab() }
+                } else {
+                    WelcomeView()
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             tabBar
         }
         .background(theme.palette.background.ignoresSafeArea())
+        .onAppear {
+            guard !didStart else { return }
+            didStart = true
+            if settings.didSeeWelcome {
+                visited = [.feed]
+                selected = .feed
+            }
+        }
     }
 
     @ViewBuilder
-    private func tabRoot<Content: View>(_ tab: AppTab, @ViewBuilder content: () -> Content) -> some View {
+    private func tabRoot<Content: View>(_ tab: AppTab, current: AppTab, @ViewBuilder content: () -> Content) -> some View {
         if visited.contains(tab) {
             content()
-                .opacity(selected == tab ? 1 : 0)
-                .allowsHitTesting(selected == tab)
-                .accessibilityHidden(selected != tab)
+                .opacity(current == tab ? 1 : 0)
+                .allowsHitTesting(current == tab)
+                .accessibilityHidden(current != tab)
         }
     }
 
@@ -85,7 +110,7 @@ struct MainTabView: View {
                         Text(tab.title)
                             .font(theme.font(size: sizeClass == .regular ? 11 : 10, weight: .semibold))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.72)
+                            .minimumScaleFactor(0.62)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, sizeClass == .regular ? 10 : 9)
@@ -103,21 +128,27 @@ struct MainTabView: View {
                 .accessibilityAddTraits(selected == tab ? [.isButton, .isSelected] : .isButton)
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 4)
         .padding(.vertical, 6)
         .glassSurface(26)
-        .frame(maxWidth: sizeClass == .regular ? 620 : .infinity)
-        .padding(.horizontal, 10)
+        .frame(maxWidth: sizeClass == .regular ? 660 : .infinity)
+        .padding(.horizontal, 6)
         .padding(.top, 2)
         .padding(.bottom, 4)
     }
 
     private func select(_ tab: AppTab) {
-        guard selected != tab else { return }
+        let wasSelected = selected == tab
         theme.tapFeedback()
         visited.insert(tab)
-        withAnimation(theme.animation(.easeInOut(duration: 0.18), reduceMotion: reduceMotion)) {
-            selected = tab
+        if !wasSelected {
+            withAnimation(theme.animation(.easeInOut(duration: 0.18), reduceMotion: reduceMotion)) {
+                selected = tab
+            }
         }
+        if !settings.didSeeWelcome {
+            settings.didSeeWelcome = true
+        }
+        NotificationCenter.default.post(name: .zeroChillTabSelected, object: tab.rawValue)
     }
 }

@@ -9,7 +9,6 @@ struct RootView: View {
     private enum Stage: Equatable {
         case splash
         case ageGate
-        case onboarding
         case main
     }
 
@@ -20,9 +19,7 @@ struct RootView: View {
             case .splash:
                 SplashView()
             case .ageGate:
-                AgeGateView(onAccept: { advance(to: .onboarding) })
-            case .onboarding:
-                OnboardingView(onFinish: { advance(to: .main) })
+                AgeGateView(onAccept: { advance(to: .main) })
             case .main:
                 MainTabView()
             }
@@ -31,10 +28,8 @@ struct RootView: View {
         .task {
             try? await Task.sleep(nanoseconds: 1_150_000_000)
             guard stage == .splash else { return }
-            if settings.ageConfirmed && settings.didCompleteOnboarding {
+            if settings.ageConfirmed {
                 advance(to: .main)
-            } else if settings.ageConfirmed {
-                advance(to: .onboarding)
             } else {
                 advance(to: .ageGate)
             }

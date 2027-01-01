@@ -30,6 +30,7 @@ final class CreatorPostsStore: ObservableObject {
     @Published private(set) var seenImageCount = 0
 
     let creator: CreatorItem
+    private let creatorKey: String
     private let registry: SourceRegistry
     private var currentRequest = PostRequest()
     private var hasLoaded = false
@@ -81,8 +82,20 @@ final class CreatorPostsStore: ObservableObject {
 
     init(creator: CreatorItem, registry: SourceRegistry = .shared) {
         self.creator = creator
+        self.creatorKey = AppSettings.creatorKey(for: creator)
         self.registry = registry
-        self.states = CreatorPostsStore.buildStates(creator: creator, registry: registry)
+        self.states = CreatorPostsStore.buildStates(creator: creator, registry: registry, creatorKey: AppSettings.creatorKey(for: creator))
+    }
+
+    /// Sources this creator's page hides through its own source chips.
+    private var hiddenForCreator: Set<String> {
+        AppSettings.userHiddenSourceIDs(forCreator: creatorKey)
+    }
+
+    /// Global adapters minus the sources turned off for this creator only.
+    private var visibleAdaptersForCreator: [SourceAdapter] {
+        let hidden = hiddenForCreator
+        return registry.enabledAdapters.filter { !hidden.contains($0.id) }
     }
 
     var sourceNames: [String] {
@@ -166,7 +179,7 @@ final class CreatorPostsStore: ObservableObject {
     /// removed at once and its loaded posts are kept, so turning it back on
     /// needs no new download.
     func sourcesDidChange() async {
-        let visible = registry.enabledAdapters
+        let visible = visibleAdaptersForCreator
         let visibleByID = Dictionary(visible.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var next: [SourceState] = states.filter { visibleByID[$0.adapter.id] != nil }
         for variant in creator.sourceVariants {
@@ -214,9 +227,11 @@ final class CreatorPostsStore: ObservableObject {
 
     // MARK: - Loading
 
-    private static func buildStates(creator: CreatorItem, registry: SourceRegistry) -> [SourceState] {
+    private static func buildStates(creator: CreatorItem, registry: SourceRegistry, creatorKey: String) -> [SourceState] {
+        let hidden = AppSettings.userHiddenSourceIDs(forCreator: creatorKey)
         var built: [SourceState] = []
         for variant in creator.sourceVariants {
+            if hidden.contains(variant.sourceID) { continue }
             if let adapter = registry.visibleAdapter(id: variant.sourceID) {
                 built.append(SourceState(adapter: adapter, creator: variant))
             }
@@ -257,7 +272,7 @@ final class CreatorPostsStore: ObservableObject {
         if creator.sourceVariants.isEmpty {
             return "The source for this creator is not available."
         }
-        return "All sources for this creator are turned off. Turn one on in Sources."
+        return "All sources for this creator are turned off. Turn one on above the posts."
     }
 
     private func cancelFills() {
@@ -525,8 +540,9 @@ final class CreatorPostsStore: ObservableObject {
         let candidates = creator.matchKeys
         guard !candidates.isEmpty else { return result }
         let covered = Set(existing.map { $0.adapter.id })
+        let hidden = hiddenForCreator
         let adapters = registry.enabledAdapters.filter {
-            $0.capabilities.creatorSearch && $0.capabilities.galleries && !covered.contains($0.id)
+            !hidden.contains($0.id) && $0.capabilities.creatorSearch && $0.capabilities.galleries && !covered.contains($0.id)
         }
         guard !adapters.isEmpty else { return result }
 

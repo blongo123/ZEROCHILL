@@ -31,6 +31,10 @@ final class SourceRegistry: ObservableObject {
         list.append(PawchiveSource(config: config.sources.pawchive, global: config.global))
         list.append(LeakGallerySource(config: config.sources.leakgallery, global: config.global))
         list.append(CoomerFansSource(config: config.sources.coomerfans, global: config.global))
+        // Dedicated tabs only. Their capabilities are all false, so they do not
+        // appear in Spotlight, OnlyFap or the old mixed feeds.
+        list.append(RedGifsSource())
+        list.append(Rule34VideoSource())
         adapters = list
     }
 

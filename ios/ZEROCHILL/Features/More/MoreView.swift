@@ -7,6 +7,7 @@ enum MoreRoute: Hashable {
     case sourceDebug
     case smartCache
     case account
+    case sourceAccounts
 }
 
 /// More tab: compact two-column menu with settings, safety notice and about.
@@ -24,6 +25,11 @@ struct MoreTab: View {
                     LazyVGrid(columns: columns, spacing: 12) {
                         NavigationLink(value: MoreRoute.account) {
                             MoreTile(icon: "person.crop.circle.fill", title: "ZEROCHILL ID", subtitle: "Optional account and profile")
+                        }
+                        .buttonStyle(.plain)
+
+                        NavigationLink(value: MoreRoute.sourceAccounts) {
+                            MoreTile(icon: "person.badge.key.fill", title: "Source Logins", subtitle: "Sign in and import favorites")
                         }
                         .buttonStyle(.plain)
 
@@ -86,6 +92,8 @@ struct MoreTab: View {
                     SmartCacheView()
                 case .account:
                     AccountView()
+                case .sourceAccounts:
+                    SourceAccountsView()
                 }
             }
         }
