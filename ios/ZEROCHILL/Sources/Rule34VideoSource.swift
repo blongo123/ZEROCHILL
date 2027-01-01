@@ -1,25 +1,51 @@
 import Foundation
 import SwiftSoup
 
-/// Sort choices for the R34V tab. These match the Rule34Video site sections.
+/// Sort choices for the R34V tab. These match the Rule34Video site filter list.
 enum Rule34Sort: String, CaseIterable, Identifiable, Hashable {
     case latest
     case popular
     case top
+    case longest
+    case random
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .latest: return "New"
-        case .popular: return "Most Popular"
+        case .latest: return "Newest"
+        case .popular: return "Most Viewed"
         case .top: return "Top Rated"
+        case .longest: return "Longest"
+        case .random: return "Random"
+        }
+    }
+
+    /// Sort button label, like the site's "NEWEST" button.
+    var buttonTitle: String {
+        switch self {
+        case .latest: return "Newest"
+        case .popular: return "Most viewed"
+        case .top: return "Top rated"
+        case .longest: return "Longest"
+        case .random: return "Random"
+        }
+    }
+
+    /// Value used by the site's ?sort_by= query parameter.
+    var queryValue: String {
+        switch self {
+        case .latest: return "post_date"
+        case .popular: return "video_viewed"
+        case .top: return "rating"
+        case .longest: return "duration"
+        case .random: return "pseudo_rand"
         }
     }
 
     var path: String {
         switch self {
-        case .latest: return "latest-updates"
+        case .latest, .longest, .random: return "latest-updates"
         case .popular: return "most-popular"
         case .top: return "top-rated"
         }
@@ -65,6 +91,8 @@ struct Rule34VideoMeta {
     var views: Int?
     var ratingPercent: Int?
     var votes: Int?
+    var addedText: String?
+    var comments: Int?
 }
 
 /// Full detail for one Rule34Video video page: post info, metadata and related videos.
@@ -72,6 +100,22 @@ struct Rule34VideoDetail {
     var post: MediaPost
     var meta: Rule34VideoMeta
     var related: [MediaPost]
+}
+
+/// One artist row in the Rule34Video search landing list.
+struct Rule34LandingArtist: Identifiable, Hashable {
+    let slug: String
+    let name: String
+    let ratingPercent: Int?
+    let imageURL: String?
+    var id: String { slug }
+}
+
+/// Search landing data shown before a search: trending searches, top categories and top artists.
+struct Rule34SearchLanding {
+    var trendingSearches: [Rule34Term] = []
+    var topCategories: [Rule34Category] = []
+    var topArtists: [Rule34LandingArtist] = []
 }
 
 /// Rule34Video (rule34video.com) adapter. Reads the public HTML pages for
@@ -114,44 +158,52 @@ final class Rule34VideoSource: SourceAdapter {
     func listVideos(sort: Rule34Sort, page: Int) async throws -> MediaPostPage {
         let safePage = max(1, page)
         let suffix = safePage <= 1 ? "" : "\(safePage)/"
-        let result = try await fetchHTML(base + "/" + sort.path + "/" + suffix)
+        var url = base + "/" + sort.path + "/" + suffix
+        if sort == .longest || sort == .random {
+            url += "?sort_by=" + sort.queryValue
+        }
+        let result = try await fetchHTML(url)
         let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
-        return MediaPostPage(posts: posts, hasMore: posts.count >= 20, total: nil)
+        return Rule34VideoSource.parsePageInfo(from: result.html, page: safePage, posts: posts)
     }
 
-    func searchVideos(query: String, page: Int) async throws -> MediaPostPage {
+    func searchVideos(query: String, page: Int, sort: Rule34Sort = .latest) async throws -> MediaPostPage {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return MediaPostPage.empty() }
         let safePage = max(1, page)
         let slug = trimmed.split(whereSeparator: { $0.isWhitespace }).joined(separator: "-").urlEncoded
         let suffix = safePage <= 1 ? "" : "\(safePage)/"
-        let result = try await fetchHTML(base + "/search/" + slug + "/" + suffix)
+        var url = base + "/search/" + slug + "/" + suffix
+        if sort != .latest {
+            url += "?sort_by=" + sort.queryValue
+        }
+        let result = try await fetchHTML(url)
         let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
-        return MediaPostPage(posts: posts, hasMore: posts.count >= 20, total: nil)
+        return Rule34VideoSource.parsePageInfo(from: result.html, page: safePage, posts: posts)
     }
 
-    func categoryVideos(slug: String, page: Int) async throws -> MediaPostPage {
-        let safePage = max(1, page)
-        let suffix = safePage <= 1 ? "" : "\(safePage)/"
-        let result = try await fetchHTML(base + "/categories/" + slug + "/" + suffix)
-        let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
-        return MediaPostPage(posts: posts, hasMore: posts.count >= 20, total: nil)
+    func categoryVideos(slug: String, page: Int, sort: Rule34Sort = .latest) async throws -> MediaPostPage {
+        try await listingPage(path: "/categories/" + slug + "/", page: page, sort: sort)
     }
 
-    func modelVideos(slug: String, page: Int) async throws -> MediaPostPage {
-        let safePage = max(1, page)
-        let suffix = safePage <= 1 ? "" : "\(safePage)/"
-        let result = try await fetchHTML(base + "/models/" + slug + "/" + suffix)
-        let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
-        return MediaPostPage(posts: posts, hasMore: posts.count >= 20, total: nil)
+    func modelVideos(slug: String, page: Int, sort: Rule34Sort = .latest) async throws -> MediaPostPage {
+        try await listingPage(path: "/models/" + slug + "/", page: page, sort: sort)
     }
 
-    func tagVideos(slug: String, page: Int) async throws -> MediaPostPage {
+    func tagVideos(slug: String, page: Int, sort: Rule34Sort = .latest) async throws -> MediaPostPage {
+        try await listingPage(path: "/tags/" + slug + "/", page: page, sort: sort)
+    }
+
+    private func listingPage(path: String, page: Int, sort: Rule34Sort) async throws -> MediaPostPage {
         let safePage = max(1, page)
         let suffix = safePage <= 1 ? "" : "\(safePage)/"
-        let result = try await fetchHTML(base + "/tags/" + slug + "/" + suffix)
+        var url = base + path + suffix
+        if sort != .latest {
+            url += "?sort_by=" + sort.queryValue
+        }
+        let result = try await fetchHTML(url)
         let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
-        return MediaPostPage(posts: posts, hasMore: posts.count >= 20, total: nil)
+        return Rule34VideoSource.parsePageInfo(from: result.html, page: safePage, posts: posts)
     }
 
     func listCategories(page: Int) async throws -> (items: [Rule34Category], hasMore: Bool) {
@@ -170,6 +222,18 @@ final class Rule34VideoSource: SourceAdapter {
         return (items, items.count >= 20)
     }
 
+    /// Trending searches, top categories and top artists shown on the site search screen.
+    func searchLanding() async throws -> Rule34SearchLanding {
+        let result = try await fetchHTML(base + "/search/")
+        return Rule34VideoSource.parseSearchLanding(from: result.html, baseURL: result.finalURL.absoluteString)
+    }
+
+    /// Tags listed on the site Tags page.
+    func popularTags() async throws -> [Rule34Term] {
+        let result = try await fetchHTML(base + "/tags/")
+        return Rule34VideoSource.parsePopularTags(from: result.html, baseURL: result.finalURL.absoluteString)
+    }
+
     /// Artist videos when a synced Rule34Video creator is opened from Library.
     func creatorPosts(creator: CreatorItem, request: PostRequest) async throws -> MediaPostPage {
         let page = max(1, request.page)
@@ -183,7 +247,7 @@ final class Rule34VideoSource: SourceAdapter {
         }
         let result = try await fetchHTML(listing)
         let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
-        return MediaPostPage(posts: posts, hasMore: posts.count >= 20, total: nil)
+        return Rule34VideoSource.parsePageInfo(from: result.html, page: page, posts: posts)
     }
 
     // MARK: - Video details and playback
@@ -206,6 +270,9 @@ final class Rule34VideoSource: SourceAdapter {
         if let duration = meta.duration { updated.durationSeconds = duration }
         updated.views = meta.views ?? post.views
         updated.ratingPercent = meta.ratingPercent ?? post.ratingPercent
+        updated.addedText = meta.addedText ?? post.addedText
+        updated.comments = meta.comments ?? post.comments
+        updated.ratingVotes = meta.votes ?? post.ratingVotes
         if let views = meta.views { updated.popularity = views }
         var mediaList: [MediaItem] = []
         if var primary = post.primaryMedia {
@@ -297,6 +364,11 @@ final class Rule34VideoSource: SourceAdapter {
             let duration = parseDuration(HTML.text(HTML.first(card, "div.time")))
             let views = parseCardViews(card)
             let rating = parseCardRating(card)
+            let ratingVotes = parseCardRatingVotes(card)
+            let comments = parseCardComments(card)
+            let addedText = parseCardAddedText(card)
+            let isHD = HTML.first(card, ".quality") != nil
+            let previewURL = HTML.absURL(HTML.first(card, ".img"), "data-preview", base: base)
             let postID = "rule34video|post|" + videoID
             let mediaID = "rule34video|media|" + videoID
             let page = pageURL.absoluteString
@@ -324,7 +396,12 @@ final class Rule34VideoSource: SourceAdapter {
                 durationSeconds: duration,
                 popularity: views,
                 views: views,
-                ratingPercent: rating
+                ratingPercent: rating,
+                addedText: addedText,
+                comments: comments,
+                ratingVotes: ratingVotes,
+                isHD: isHD,
+                previewURL: previewURL
             )
             posts.append(post)
         }
@@ -343,6 +420,131 @@ final class Rule34VideoSource: SourceAdapter {
         let text = HTML.text(element)
         guard let raw = Regex.firstMatch("([0-9]+)%", in: text) else { return nil }
         return Int(raw)
+    }
+
+    private static func parseCardRatingVotes(_ card: Element) -> Int? {
+        let element = HTML.first(card, ".video-card-meta__rating")
+        let text = HTML.text(element)
+        guard let raw = Regex.firstMatch("\\(([0-9]+)\\)", in: text) else { return nil }
+        return Int(raw)
+    }
+
+    private static func parseCardComments(_ card: Element) -> Int? {
+        let element = HTML.first(card, ".video-card-meta__comments") ?? HTML.first(card, ".video-comments-count")
+        guard element != nil else { return nil }
+        let text = HTML.text(element)
+        return parseCompactCount(text)
+    }
+
+    private static func parseCardAddedText(_ card: Element) -> String? {
+        let element = HTML.first(card, ".video-card-meta__date") ?? HTML.first(card, ".added")
+        var text = HTML.text(element)
+        if text.isEmpty { text = HTML.attr(element, "title") }
+        if text.lowercased().hasPrefix("submitted:") {
+            text = String(text.dropFirst("submitted:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
+    /// Reads total results, total pages, current page and the site notice from a listing page.
+    static func parsePageInfo(from html: String, page: Int, posts: [MediaPost]) -> MediaPostPage {
+        var total: Int?
+        var totalPages: Int?
+        var notice: String?
+        if let doc = HTML.document(html, baseURL: "https://rule34video.com/") {
+            if let fs = HTML.first(doc, "div.fs-ui.fs-list") {
+                let totalRaw = HTML.attr(fs, "data-total").replacingOccurrences(of: ",", with: "")
+                let pagesRaw = HTML.attr(fs, "data-pages").replacingOccurrences(of: ",", with: "")
+                if let value = Int(totalRaw), value > 0 { total = value }
+                if let value = Int(pagesRaw), value > 0 { totalPages = value }
+            }
+            if total == nil {
+                let results = HTML.text(HTML.first(doc, "span.total_results"))
+                let digits = results.filter { $0.isNumber }
+                if let value = Int(digits), value > 0 { total = value }
+            }
+            let noticeText = HTML.text(HTML.first(doc, "#emergency-response-opt .txt"))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !noticeText.isEmpty { notice = noticeText }
+        }
+        let hasMore: Bool
+        if let pages = totalPages, pages > 0 {
+            hasMore = page < pages
+        } else {
+            hasMore = !posts.isEmpty && posts.count >= 20
+        }
+        return MediaPostPage(posts: posts, hasMore: hasMore, total: total, totalPages: totalPages, notice: notice)
+    }
+
+    /// Parses the Trendding searches, Top Categories and Top Artists blocks on the site search screen.
+    static func parseSearchLanding(from html: String, baseURL: String) -> Rule34SearchLanding {
+        var landing = Rule34SearchLanding()
+        guard let doc = HTML.document(html, baseURL: baseURL), let base = URL(string: baseURL) else { return landing }
+        var trending: [Rule34Term] = []
+        var seenTrending = Set<String>()
+        for anchor in HTML.select(doc, "div.search-cloud a.button[href]") {
+            let href = HTML.absURL(anchor, "href", base: base) ?? HTML.attr(anchor, "href")
+            guard let url = URL(string: href) else { continue }
+            let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+            guard parts.count >= 2, parts[0] == "tags" else { continue }
+            let slug = parts[1]
+            let name = HTML.text(anchor)
+            guard !name.isEmpty, seenTrending.insert(slug).inserted else { continue }
+            trending.append(Rule34Term(name: name, slug: slug))
+            if trending.count >= 24 { break }
+        }
+        var categories: [Rule34Category] = []
+        var artists: [Rule34LandingArtist] = []
+        var seenCategories = Set<String>()
+        var seenArtists = Set<String>()
+        for card in HTML.select(doc, "div.box a.item[href]") {
+            let href = HTML.absURL(card, "href", base: base) ?? HTML.attr(card, "href")
+            guard let url = URL(string: href) else { continue }
+            let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+            guard parts.count >= 2 else { continue }
+            let group = parts[0]
+            let slug = parts[1]
+            guard !slug.isEmpty else { continue }
+            let name = parseCardName(card, fallback: slug.replacingOccurrences(of: "-", with: " "))
+            let image = HTML.absURL(HTML.first(card, "img"), "src", base: base)
+                ?? HTML.absURL(HTML.first(card, "img"), "data-src", base: base)
+            if group == "categories" {
+                guard seenCategories.insert(slug).inserted else { continue }
+                let count = parseCardCount(card)
+                categories.append(Rule34Category(slug: slug, name: name, count: count, imageURL: image))
+            } else if group == "models" {
+                guard seenArtists.insert(slug).inserted else { continue }
+                let ratingRaw = Regex.firstMatch("([0-9]+)%", in: HTML.text(card))
+                let rating = ratingRaw.flatMap { Int($0) }
+                artists.append(Rule34LandingArtist(slug: slug, name: name, ratingPercent: rating, imageURL: image))
+            }
+        }
+        landing.trendingSearches = Array(trending.prefix(24))
+        landing.topCategories = Array(categories.prefix(10))
+        landing.topArtists = Array(artists.prefix(10))
+        return landing
+    }
+
+    /// Parses tag rows from the site Tags page.
+    static func parsePopularTags(from html: String, baseURL: String) -> [Rule34Term] {
+        guard let doc = HTML.document(html, baseURL: baseURL), let base = URL(string: baseURL) else { return [] }
+        var tags: [Rule34Term] = []
+        var seen = Set<String>()
+        for row in HTML.select(doc, "article.twt-row") {
+            let anchor = HTML.first(row, "a.twt-row__n[href]") ?? HTML.first(row, "a[href]")
+            guard let anchor = anchor else { continue }
+            let href = HTML.absURL(anchor, "href", base: base) ?? HTML.attr(anchor, "href")
+            guard let url = URL(string: href) else { continue }
+            let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+            guard parts.count >= 2, parts[0] == "tags" else { continue }
+            let slug = parts[1]
+            let name = HTML.text(anchor)
+            guard !name.isEmpty, name.count <= 60, seen.insert(slug).inserted else { continue }
+            tags.append(Rule34Term(name: name, slug: slug))
+            if tags.count >= 80 { break }
+        }
+        return tags
     }
 
     /// Parses the categories index cards.
@@ -462,6 +664,22 @@ final class Rule34VideoSource: SourceAdapter {
             meta.votes = value
         } else if let votes = Regex.firstMatch("vp-voters[^>]*>([0-9]+)% \\(([0-9]+)\\)", in: html, group: 2), let value = Int(votes) {
             meta.votes = value
+        }
+        if let doc = HTML.document(html, baseURL: baseURL) {
+            let spans = HTML.select(doc, ".vp-meta .item_info span")
+            if spans.count >= 1 {
+                let first = HTML.text(spans[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !first.isEmpty { meta.addedText = first }
+            }
+            if meta.views == nil, spans.count >= 2 {
+                meta.views = parseCompactCount(HTML.text(spans[1]))
+            }
+            if meta.duration == nil, spans.count >= 3 {
+                meta.duration = parseDuration(HTML.text(spans[2]))
+            }
+            if let raw = Regex.firstMatch("Comments\\s+([0-9][0-9,.]*[KkMm]?)", in: html) {
+                meta.comments = parseCompactCount(raw)
+            }
         }
 
         // Read Categories, Artist and Tags groups from the video info tab only,

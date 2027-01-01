@@ -1,19 +1,29 @@
 import SwiftUI
 
-/// Colors and helpers that match the Rule34Video site inside the R34V tab.
+/// Colors that match the Rule34Video mobile site inside the R34V tab.
 enum Rule34Style {
-    static let background = Color(hex: 0x0E0E10)
-    static let surface = Color(hex: 0x1B1B1F)
-    static let raised = Color(hex: 0x26262C)
-    static let orange = Color(hex: 0xF5A623)
-    static let textMuted = Color(hex: 0x9A9AA5)
+    static let page = Color(hex: 0x212B31)
+    static let header = Color(hex: 0x202124)
+    static let sheet = Color(hex: 0x303942)
+    static let card = Color(hex: 0x2A343B)
+    static let button = Color(hex: 0x424C55)
+    static let buttonSoft = Color(hex: 0x2D3941)
+    static let hover = Color(hex: 0x535F6A)
+    static let field = Color(hex: 0x181D27)
+    static let muted = Color(hex: 0x8B9BA9)
+    static let titleText = Color(hex: 0xDCE5EE)
+    static let accent = Color(hex: 0xCE5F5D)
+    static let accentLight = Color(hex: 0xEC796F)
+    static let like = Color(hex: 0xB4DC38)
+    static let line = Color.white.opacity(0.12)
+    static let softLine = Color.white.opacity(0.06)
     static let imageHeaders: [String: String] = [
         "User-Agent": "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36",
         "Referer": "https://rule34video.com/"
     ]
 }
 
-/// Compact counts like 12K and 3.4M for Rule34Video style cards.
+/// Compact counts like 12K, 3.4M and 357,744 for Rule34Video cards and headings.
 enum Rule34Format {
     static func count(_ value: Int) -> String {
         if value >= 1_000_000 {
@@ -23,6 +33,19 @@ enum Rule34Format {
             return String(format: value >= 10_000 ? "%.0fK" : "%.1fK", Double(value) / 1_000)
         }
         return "\(value)"
+    }
+
+    static func full(_ value: Int) -> String {
+        let raw = String(value)
+        var out = ""
+        let total = raw.count
+        for (index, character) in raw.enumerated() {
+            if index > 0 && (total - index) % 3 == 0 {
+                out.append(",")
+            }
+            out.append(character)
+        }
+        return out
     }
 }
 
@@ -40,15 +63,24 @@ enum Rule34Route: Hashable {
     case tag(Rule34Term)
     case categories
     case models
+    case search(String?)
+    case tags
+    case forYou
+    case favorites
 }
 
-/// One page request handled by the paginated listing store.
-enum Rule34BrowseRequest: Hashable {
-    case list(Rule34Sort)
-    case search(String)
-    case category(String)
-    case model(String)
-    case tag(String)
+/// One page request handled by the paged listing store.
+struct Rule34BrowseRequest: Hashable {
+    enum Kind: Hashable {
+        case list
+        case search(String)
+        case category(String)
+        case model(String)
+        case tag(String)
+    }
+
+    var kind: Kind
+    var sort: Rule34Sort = .latest
 }
 
 /// Paged content for listing and index screens.
@@ -58,23 +90,29 @@ enum Rule34PagedContent: Hashable {
     case videos(Rule34BrowseRequest)
 }
 
-/// Loads Rule34Video sections (New, Most Popular, Top Rated) and search results
-/// with page-based navigation like the Rule34Video site.
+/// Root Rule34Video list store: Newest, Most Viewed, Top Rated, Longest or Random.
 @MainActor
 final class Rule34VideoStore: ObservableObject {
     @Published private(set) var posts: [MediaPost] = []
     @Published private(set) var isLoading = false
     @Published private(set) var errorMessage: String?
-    @Published private(set) var hasMore = false
     @Published private(set) var page = 1
+    @Published private(set) var total: Int?
+    @Published private(set) var totalPages: Int?
+    @Published private(set) var notice: String?
     @Published var sort: Rule34Sort = .latest
-    @Published var query = ""
-    @Published private(set) var activeQuery = ""
     @Published private(set) var categories: [Rule34Category] = []
 
     private let source = Rule34VideoSource()
     private var generation = 0
     private var didLoad = false
+
+    var hasMore: Bool {
+        if let pages = totalPages, pages > 0 {
+            return page < pages
+        }
+        return posts.count >= 20
+    }
 
     func loadIfNeeded() async {
         guard !didLoad else { return }
@@ -86,35 +124,13 @@ final class Rule34VideoStore: ObservableObject {
     func loadCategories() async {
         guard categories.isEmpty else { return }
         if let result = try? await source.listCategories(page: 1), !result.items.isEmpty {
-            categories = Array(result.items.prefix(14))
+            categories = Array(result.items.prefix(40))
         }
     }
 
     func setSort(_ next: Rule34Sort) async {
-        guard next != sort || !activeQuery.isEmpty else { return }
+        guard next != sort else { return }
         sort = next
-        activeQuery = ""
-        query = ""
-        await reload()
-    }
-
-    func submitSearch() async {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            if !activeQuery.isEmpty {
-                activeQuery = ""
-                query = ""
-                await reload()
-            }
-            return
-        }
-        activeQuery = trimmed
-        await reload()
-    }
-
-    func clearSearch() async {
-        query = ""
-        activeQuery = ""
         await reload()
     }
 
@@ -124,7 +140,6 @@ final class Rule34VideoStore: ObservableObject {
         page = 1
         posts = []
         errorMessage = nil
-        hasMore = false
         isLoading = true
         defer { if generation == started { isLoading = false } }
         await fetchPage(1, started: started)
@@ -137,7 +152,6 @@ final class Rule34VideoStore: ObservableObject {
         let started = generation
         errorMessage = nil
         isLoading = true
-        hasMore = false
         defer { if generation == started { isLoading = false } }
         await fetchPage(target, started: started)
     }
@@ -152,20 +166,17 @@ final class Rule34VideoStore: ObservableObject {
 
     private func fetchPage(_ target: Int, started: Int) async {
         do {
-            let result: MediaPostPage
-            if activeQuery.isEmpty {
-                result = try await source.listVideos(sort: sort, page: target)
-            } else {
-                result = try await source.searchVideos(query: activeQuery, page: target)
-            }
+            let result = try await source.listVideos(sort: sort, page: target)
             guard generation == started else { return }
             posts = result.posts
             page = target
-            hasMore = result.hasMore
+            total = result.total
+            totalPages = result.totalPages
+            if let notice = result.notice, !notice.isEmpty {
+                self.notice = notice
+            }
             if posts.isEmpty {
-                errorMessage = activeQuery.isEmpty
-                    ? "No videos came back from Rule34Video."
-                    : "No Rule34Video videos matched “\(activeQuery)”."
+                errorMessage = "No videos came back from Rule34Video."
             }
         } catch is CancellationError {
             return
@@ -187,6 +198,8 @@ final class Rule34PagedStore: ObservableObject {
     @Published private(set) var errorMessage: String?
     @Published private(set) var hasMore = false
     @Published private(set) var page = 1
+    @Published private(set) var total: Int?
+    @Published private(set) var totalPages: Int?
 
     private let source = Rule34VideoSource()
     private var generation = 0
@@ -198,11 +211,13 @@ final class Rule34PagedStore: ObservableObject {
         posts = []
         categories = []
         models = []
+        total = nil
+        totalPages = nil
         await loadPage(1)
     }
 
     func reload() async {
-        await loadPage(1)
+        await loadPage(page)
     }
 
     func goToPage(_ next: Int) async {
@@ -217,6 +232,15 @@ final class Rule34PagedStore: ObservableObject {
 
     func previousPage() async {
         if page > 1 { await goToPage(page - 1) }
+    }
+
+    func setSort(_ next: Rule34Sort) async {
+        guard var current = content, case .videos(var request) = current else { return }
+        guard request.sort != next else { return }
+        request.sort = next
+        current = .videos(request)
+        content = current
+        await loadPage(1)
     }
 
     private func loadPage(_ target: Int) async {
@@ -235,6 +259,8 @@ final class Rule34PagedStore: ObservableObject {
                 categories = result.items
                 hasMore = result.hasMore
                 page = target
+                totalPages = nil
+                total = nil
                 if result.items.isEmpty { errorMessage = "No categories came back from Rule34Video." }
             case .models:
                 let result = try await source.listModels(page: target)
@@ -242,25 +268,17 @@ final class Rule34PagedStore: ObservableObject {
                 models = result.items
                 hasMore = result.hasMore
                 page = target
+                totalPages = nil
+                total = nil
                 if result.items.isEmpty { errorMessage = "No artists came back from Rule34Video." }
             case .videos(let request):
-                let result: MediaPostPage
-                switch request {
-                case .list(let sort):
-                    result = try await source.listVideos(sort: sort, page: target)
-                case .search(let query):
-                    result = try await source.searchVideos(query: query, page: target)
-                case .category(let slug):
-                    result = try await source.categoryVideos(slug: slug, page: target)
-                case .model(let slug):
-                    result = try await source.modelVideos(slug: slug, page: target)
-                case .tag(let slug):
-                    result = try await source.tagVideos(slug: slug, page: target)
-                }
+                let result = try await fetchVideos(request: request, page: target)
                 guard generation == started else { return }
                 posts = result.posts
-                hasMore = result.hasMore
                 page = target
+                total = result.total
+                totalPages = result.totalPages
+                hasMore = result.hasMore
                 if result.posts.isEmpty { errorMessage = "No videos came back from Rule34Video." }
             }
         } catch is CancellationError {
@@ -270,251 +288,518 @@ final class Rule34PagedStore: ObservableObject {
             errorMessage = error.localizedDescription
         }
     }
+
+    private func fetchVideos(request: Rule34BrowseRequest, page target: Int) async throws -> MediaPostPage {
+        switch request.kind {
+        case .list:
+            return try await source.listVideos(sort: request.sort, page: target)
+        case .search(let query):
+            return try await source.searchVideos(query: query, page: target, sort: request.sort)
+        case .category(let slug):
+            return try await source.categoryVideos(slug: slug, page: target, sort: request.sort)
+        case .model(let slug):
+            return try await source.modelVideos(slug: slug, page: target, sort: request.sort)
+        case .tag(let slug):
+            return try await source.tagVideos(slug: slug, page: target, sort: request.sort)
+        }
+    }
 }
 
-/// R34V tab: Rule34Video only. Mirrors the Rule34Video site: logo and search bar,
-/// New / Most Popular / Top Rated sections, Categories and Artists indexes, tag
-/// and category pages, page numbers, and video pages with inline playback,
-/// views, rating, tags, description and related videos.
+/// Search screen store: landing data before a search and paged results after.
+@MainActor
+final class Rule34SearchStore: ObservableObject {
+    @Published var query = ""
+    @Published private(set) var activeQuery = ""
+    @Published var sort: Rule34Sort = .latest
+    @Published private(set) var landing: Rule34SearchLanding?
+    @Published private(set) var isLoadingLanding = false
+    @Published private(set) var landingError: String?
+    @Published private(set) var posts: [MediaPost] = []
+    @Published private(set) var isLoading = false
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var page = 1
+    @Published private(set) var total: Int?
+    @Published private(set) var totalPages: Int?
+    @Published private(set) var hasMore = false
+
+    private let source = Rule34VideoSource()
+    private var generation = 0
+    private var didLoadLanding = false
+
+    init(initialQuery: String? = nil) {
+        if let initialQuery = initialQuery {
+            query = initialQuery
+        }
+    }
+
+    func loadInitial() async {
+        await loadLandingIfNeeded()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && activeQuery.isEmpty {
+            await submitSearch()
+        }
+    }
+
+    func loadLandingIfNeeded() async {
+        guard !didLoadLanding else { return }
+        didLoadLanding = true
+        isLoadingLanding = true
+        landingError = nil
+        defer { isLoadingLanding = false }
+        do {
+            landing = try await source.searchLanding()
+        } catch {
+            landingError = error.localizedDescription
+        }
+    }
+
+    func reloadLanding() async {
+        didLoadLanding = true
+        isLoadingLanding = true
+        landingError = nil
+        defer { isLoadingLanding = false }
+        do {
+            landing = try await source.searchLanding()
+        } catch {
+            landingError = error.localizedDescription
+        }
+    }
+
+    func submitSearch() async {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            await clearResults()
+            return
+        }
+        InterestStore.shared.recordSearch(trimmed)
+        activeQuery = trimmed
+        await reload()
+    }
+
+    func clearResults() async {
+        activeQuery = ""
+        posts = []
+        errorMessage = nil
+        total = nil
+        totalPages = nil
+        hasMore = false
+        page = 1
+    }
+
+    func setSort(_ next: Rule34Sort) async {
+        guard next != sort else { return }
+        sort = next
+        if !activeQuery.isEmpty {
+            await reload()
+        }
+    }
+
+    func reload() async {
+        guard !activeQuery.isEmpty else { return }
+        generation += 1
+        let started = generation
+        page = 1
+        posts = []
+        errorMessage = nil
+        hasMore = false
+        isLoading = true
+        defer { if generation == started { isLoading = false } }
+        await fetchPage(1, started: started)
+    }
+
+    func goToPage(_ next: Int) async {
+        guard !activeQuery.isEmpty else { return }
+        let target = max(1, next)
+        guard target != page else { return }
+        generation += 1
+        let started = generation
+        errorMessage = nil
+        isLoading = true
+        defer { if generation == started { isLoading = false } }
+        await fetchPage(target, started: started)
+    }
+
+    func nextPage() async {
+        if hasMore { await goToPage(page + 1) }
+    }
+
+    func previousPage() async {
+        if page > 1 { await goToPage(page - 1) }
+    }
+
+    private func fetchPage(_ target: Int, started: Int) async {
+        do {
+            let result = try await source.searchVideos(query: activeQuery, page: target, sort: sort)
+            guard generation == started else { return }
+            posts = result.posts
+            page = target
+            total = result.total
+            totalPages = result.totalPages
+            hasMore = result.hasMore
+            if posts.isEmpty {
+                errorMessage = "No videos matched “" + activeQuery + "”."
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard generation == started else { return }
+            posts = []
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+/// R34V tab: Rule34Video only. Mirrors the Rule34Video mobile site: header with menu,
+/// logo, search and account, quick links, site notice, section heading, Filter and
+/// sort buttons, 2-column cards with date/rating/comments/views and numbered pages.
 @MainActor
 struct Rule34VideoTab: View {
     @EnvironmentObject private var theme: AppTheme
     @StateObject private var store = Rule34VideoStore()
+    @State private var path = NavigationPath()
+    @State private var showMenu = false
+    @State private var showFilter = false
+    @State private var showSort = false
+    @State private var showAccountSheet = false
+    @State private var loginSource: SourceLoginDescriptor?
 
-    private let columns = [GridItem(.adaptive(minimum: 148), spacing: 8)]
+    private let columns = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12)
+    ]
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                header
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Color.clear.frame(height: 1).id("top")
-                            navTabs
-                            if store.activeQuery.isEmpty {
-                                categoryChips
+        NavigationStack(path: $path) {
+            ZStack(alignment: .leading) {
+                VStack(spacing: 0) {
+                    header
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Color.clear.frame(height: 1).id("top")
+                                quickButtons
+                                if let notice = store.notice, !notice.isEmpty {
+                                    noticeBanner(notice)
+                                }
+                                headline
+                                filterSortRow
+                                content
+                                Rule34PaginationBar(
+                                    page: store.page,
+                                    totalPages: store.totalPages,
+                                    hasMore: store.hasMore,
+                                    isLoading: store.isLoading,
+                                    show: !store.posts.isEmpty || store.page > 1,
+                                    onSelect: { target in Task { await store.goToPage(target) } },
+                                    onPrevious: { Task { await store.previousPage() } },
+                                    onNext: { Task { await store.nextPage() } }
+                                )
                             }
-                            content
-                            Rule34PagerBar(
-                                page: store.page,
-                                hasMore: store.hasMore,
-                                isLoading: store.isLoading,
-                                show: !store.posts.isEmpty || store.page > 1,
-                                onPrevious: { Task { await store.previousPage() } },
-                                onNext: { Task { await store.nextPage() } }
-                            )
+                            .padding(.horizontal, 8)
+                            .padding(.top, 10)
+                            .padding(.bottom, 24)
+                            .readableWidth(1120)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.top, 4)
-                        .padding(.bottom, 24)
-                        .readableWidth(1120)
-                    }
-                    .scrollIndicators(.hidden)
-                    .onChange(of: store.page) { _, _ in
-                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("top", anchor: .top) }
+                        .scrollIndicators(.hidden)
+                        .onChange(of: store.page) { _, _ in
+                            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("top", anchor: .top) }
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background(Rule34Style.page.ignoresSafeArea())
+
+                if showMenu {
+                    menuOverlay
+                }
             }
-            .background(Rule34Style.background.ignoresSafeArea())
+            .animation(.easeOut(duration: 0.2), value: showMenu)
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Rule34Route.self) { route in
                 switch route {
                 case .video(let post):
                     Rule34VideoDetailView(post: post)
                 case .category(let ref):
-                    Rule34ListingView(title: ref.name, subtitle: "Category", content: .videos(.category(ref.slug)))
+                    Rule34ListingView(
+                        title: ref.name,
+                        subtitle: "Category",
+                        content: .videos(Rule34BrowseRequest(kind: .category(ref.slug)))
+                    )
                 case .model(let model):
-                    Rule34ListingView(title: model.name, subtitle: "Artist", content: .videos(.model(model.slug)))
+                    Rule34ListingView(
+                        title: model.name,
+                        subtitle: "Artist",
+                        content: .videos(Rule34BrowseRequest(kind: .model(model.slug)))
+                    )
                 case .tag(let term):
-                    Rule34ListingView(title: term.name, subtitle: "Tag", content: .videos(.tag(term.slug)))
+                    Rule34ListingView(
+                        title: term.name,
+                        subtitle: "Tag",
+                        content: .videos(Rule34BrowseRequest(kind: .tag(term.slug)))
+                    )
                 case .categories:
                     Rule34IndexView(title: "Categories", content: .categories)
                 case .models:
                     Rule34IndexView(title: "Top Artists", content: .models)
+                case .search(let initialQuery):
+                    Rule34SearchView(initialQuery: initialQuery)
+                case .tags:
+                    Rule34TagsView()
+                case .forYou:
+                    Rule34ForYouView()
+                case .favorites:
+                    Rule34FavoritesView()
                 }
+            }
+            .sheet(isPresented: $showFilter) {
+                Rule34FilterSheet(
+                    categories: store.categories,
+                    initialSort: store.sort,
+                    onApply: { filter in applyFilter(filter) }
+                )
+            }
+            .sheet(isPresented: $showSort) {
+                Rule34SortSheet(
+                    selected: store.sort,
+                    onSelect: { next in
+                        showSort = false
+                        Task { await store.setSort(next) }
+                    }
+                )
+            }
+            .sheet(item: $loginSource, onDismiss: {
+                Task {
+                    await SourceAccountStore.shared.sync("rule34video")
+                    await store.reload()
+                }
+            }) { source in
+                SourceLoginView(descriptor: source)
+                    .environmentObject(theme)
+            }
+            .sheet(isPresented: $showAccountSheet) {
+                SourceAccountPanel(
+                    sourceID: "rule34video",
+                    displayName: "Rule34Video",
+                    siteURL: URL(string: "https://rule34video.com/") ?? URL(string: "https://rule34video.com/")!,
+                    background: Rule34Style.page,
+                    surface: Rule34Style.card,
+                    accent: Rule34Style.accent,
+                    textColor: .white,
+                    mutedColor: Rule34Style.muted,
+                    onChanged: {}
+                )
+                .environmentObject(theme)
             }
         }
         .task { await store.loadIfNeeded() }
-        .onChange(of: store.query) { _, newValue in
-            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !store.activeQuery.isEmpty {
-                Task { await store.clearSearch() }
-            }
-        }
     }
+
+    // MARK: - Header
 
     private var header: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                HStack(spacing: 0) {
-                    Text("Rule34").foregroundStyle(.white)
-                    Text("Video").foregroundStyle(Rule34Style.orange)
+        ZStack {
+            Rule34LogoView()
+            HStack(spacing: 0) {
+                Button {
+                    theme.tapFeedback()
+                    withAnimation(.easeOut(duration: 0.2)) { showMenu = true }
+                } label: {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 23, weight: .heavy))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .font(.system(size: 23, weight: .heavy, design: .rounded))
-                .accessibilityLabel("Rule34Video")
+                .buttonStyle(.plain)
+                .accessibilityLabel("Menu")
+
                 Spacer(minLength: 0)
-                Text("Rule34Video only")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Rule34Style.textMuted)
+
+                NavigationLink(value: Rule34Route.search(nil)) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Search Rule34Video")
+
+                Button {
+                    openAccount()
+                } label: {
+                    Image(systemName: "person")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Rule34Video account")
             }
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Rule34Style.textMuted)
-                TextField("Search Rule34Video", text: $store.query)
-                    .font(theme.font(size: 14))
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 2)
+        .padding(.bottom, 2)
+        .background(Rule34Style.header.ignoresSafeArea(edges: .top))
+    }
+
+    private var quickButtons: some View {
+        HStack(spacing: 10) {
+            NavigationLink(value: Rule34Route.tags) {
+                Text("Tags")
+                    .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .submitLabel(.search)
-                    .onSubmit { Task { await store.submitSearch() } }
-                if !store.query.isEmpty {
-                    Button {
-                        store.query = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 15))
-                            .foregroundStyle(Rule34Style.textMuted)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search")
-                }
+                    .frame(width: 106, height: 46)
+                    .background(Rule34Style.buttonSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Rule34Style.line, lineWidth: 0.8)
+                    )
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(Rule34Style.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.8)
-            )
+            .buttonStyle(.plain)
+
+            NavigationLink(value: Rule34Route.forYou) {
+                Image(systemName: "star.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 56, height: 46)
+                    .background(Rule34Style.buttonSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Rule34Style.line, lineWidth: 0.8)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("For you")
+
+            NavigationLink(value: Rule34Route.favorites) {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 56, height: 46)
+                    .background(Rule34Style.buttonSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Rule34Style.line, lineWidth: 0.8)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Favourites")
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .padding(.bottom, 8)
-        .background(Rule34Style.background)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 4)
     }
 
-    private var navTabs: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 14) {
-                ForEach(Rule34Sort.allCases) { sort in
-                    Button {
-                        theme.tapFeedback()
-                        Task { await store.setSort(sort) }
-                    } label: {
-                        Text(sort.title)
-                            .font(.system(size: 14, weight: store.sort == sort && store.activeQuery.isEmpty ? .bold : .semibold))
-                            .foregroundStyle(store.sort == sort && store.activeQuery.isEmpty ? .white : Rule34Style.textMuted)
-                            .padding(.vertical, 5)
-                            .overlay(alignment: .bottom) {
-                                if store.sort == sort && store.activeQuery.isEmpty {
-                                    Capsule()
-                                        .fill(Rule34Style.orange)
-                                        .frame(height: 2)
-                                }
-                            }
-                    }
-                    .buttonStyle(.plain)
-                }
-                Rectangle()
-                    .fill(Color.white.opacity(0.12))
-                    .frame(width: 1, height: 16)
-                NavigationLink(value: Rule34Route.categories) {
-                    navPill(title: "Categories", icon: "square.grid.2x2.fill")
-                }
-                .buttonStyle(.plain)
-                NavigationLink(value: Rule34Route.models) {
-                    navPill(title: "Artists", icon: "person.2.fill")
-                }
-                .buttonStyle(.plain)
+    private func noticeBanner(_ text: String) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            ZStack {
+                Circle().fill(Color(hex: 0x2E9E5B).opacity(0.28)).frame(width: 20, height: 20)
+                Circle().fill(Color(hex: 0x2E9E5B)).frame(width: 10, height: 10)
             }
-            .padding(.vertical, 2)
+            Text(text)
+                .font(.system(size: 13.5))
+                .foregroundStyle(.white.opacity(0.84))
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
+        .padding(14)
+        .background(Rule34Style.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 2)
     }
 
-    private func navPill(title: String, icon: String) -> some View {
-        HStack(spacing: 5) {
+    private var headline: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(store.sort.title)
+                .font(.system(size: 23, weight: .bold))
+                .foregroundStyle(.white)
+            if let total = store.total {
+                Text("(" + Rule34Format.full(total) + ")")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(Rule34Style.muted)
+            }
+            Spacer(minLength: 0)
+            if store.isLoading && !store.posts.isEmpty {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white)
+            }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    private var filterSortRow: some View {
+        HStack(spacing: 10) {
+            Button {
+                theme.tapFeedback()
+                showFilter = true
+            } label: {
+                filterSortLabel(icon: "line.3.horizontal.decrease", text: "FILTER")
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                theme.tapFeedback()
+                showSort = true
+            } label: {
+                filterSortLabel(icon: "arrow.up.arrow.down", text: store.sort.buttonTitle.uppercased())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 2)
+    }
+
+    private func filterSortLabel(icon: String, text: String) -> some View {
+        HStack(spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 10, weight: .bold))
-            Text(title)
-                .font(.system(size: 12, weight: .bold))
+                .font(.system(size: 13, weight: .bold))
+            Text(text)
+                .font(.system(size: 13, weight: .bold))
+                .tracking(0.6)
+                .lineLimit(1)
         }
-        .foregroundStyle(.white.opacity(0.9))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Rule34Style.surface, in: Capsule(style: .continuous))
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity)
+        .frame(height: 46)
+        .background(Rule34Style.buttonSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
-            Capsule(style: .continuous)
-                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.7)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Rule34Style.line, lineWidth: 0.8)
         )
-    }
-
-    @ViewBuilder
-    private var categoryChips: some View {
-        if !store.categories.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(store.categories) { category in
-                        NavigationLink(value: Rule34Route.category(
-                            Rule34CategoryRef(slug: category.slug, name: category.name)
-                        )) {
-                            Text(category.name)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.88))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(Rule34Style.surface, in: Capsule(style: .continuous))
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(Rule34Style.orange.opacity(0.28), lineWidth: 0.8)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
     }
 
     @ViewBuilder
     private var content: some View {
         if store.posts.isEmpty {
             if store.isLoading {
-                LoadingStateView(message: store.activeQuery.isEmpty ? "Loading Rule34Video…" : "Searching Rule34Video…")
-                    .padding(.top, 30)
+                VStack(spacing: 10) {
+                    ProgressView().controlSize(.large).tint(.white)
+                    Text("Loading Rule34Video…")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Rule34Style.muted)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 44)
             } else if let error = store.errorMessage {
-                StateMessageView(
+                Rule34MessageView(
                     icon: "wifi.exclamationmark",
                     title: "Rule34Video did not load",
                     message: error,
-                    actionTitle: "Try again",
-                    action: { Task { await store.reload() } },
-                    isError: true
+                    retryTitle: "Try again",
+                    retry: { Task { await store.reload() } }
                 )
-                .padding(.top, 12)
             } else {
-                StateMessageView(
-                    icon: "film.fill",
+                Rule34MessageView(
+                    icon: "film",
                     title: "No videos",
-                    message: "Try another section or search.",
-                    actionTitle: "Refresh",
-                    action: { Task { await store.reload() } }
+                    message: "Try another section.",
+                    retryTitle: "Refresh",
+                    retry: { Task { await store.reload() } }
                 )
-                .padding(.top, 12)
             }
         } else {
-            HStack(spacing: 6) {
-                Text(summaryText)
-                    .font(theme.font(size: 12, weight: .semibold))
-                    .foregroundStyle(Rule34Style.textMuted)
-                Spacer(minLength: 0)
-                if store.isLoading {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(Rule34Style.orange)
-                }
-            }
-            LazyVGrid(columns: columns, spacing: 10) {
+            LazyVGrid(columns: columns, spacing: 14) {
                 ForEach(store.posts) { post in
                     NavigationLink(value: Rule34Route.video(post)) {
                         Rule34VideoCard(post: post)
@@ -526,10 +811,175 @@ struct Rule34VideoTab: View {
         }
     }
 
-    private var summaryText: String {
-        if store.activeQuery.isEmpty {
-            return store.sort.title + " Videos · Page \(store.page)"
+    // MARK: - Side menu
+
+    private var menuOverlay: some View {
+        ZStack(alignment: .leading) {
+            Color.black.opacity(0.55)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    withAnimation(.easeOut(duration: 0.18)) { showMenu = false }
+                }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Rule34LogoView()
+                    Spacer(minLength: 0)
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) { showMenu = false }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Rule34Style.button, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close menu")
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+                Rectangle().fill(Rule34Style.line).frame(height: 0.5)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        menuSectionTitle("Browse")
+                        menuSortButton(.latest, icon: "clock")
+                        menuSortButton(.popular, icon: "eye")
+                        menuSortButton(.top, icon: "hand.thumbsup")
+                        menuSortButton(.longest, icon: "hourglass")
+                        menuSortButton(.random, icon: "shuffle")
+
+                        menuDivider
+                        menuSectionTitle("Discover")
+                        menuLink(title: "Categories", icon: "square.grid.2x2", route: .categories)
+                        menuLink(title: "Top Artists", icon: "person.2", route: .models)
+                        menuLink(title: "Tags", icon: "number", route: .tags)
+                        menuLink(title: "For you", icon: "star", route: .forYou)
+                        menuLink(title: "Favourites", icon: "heart", route: .favorites)
+                        menuLink(title: "Search", icon: "magnifyingglass", route: .search(nil))
+
+                        menuDivider
+                        Button {
+                            closeMenu()
+                            openAccount()
+                        } label: {
+                            menuRow(title: SourceAccountStore.shared.isSignedIn("rule34video") ? "Account" : "Log in", icon: "person.crop.circle")
+                        }
+                        .buttonStyle(.plain)
+
+                        Link(destination: URL(string: "https://rule34video.com/") ?? URL(string: "https://rule34video.com/")!) {
+                            menuRow(title: "Open Rule34Video", icon: "safari")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.bottom, 20)
+                }
+                .scrollIndicators(.hidden)
+            }
+            .frame(width: 300)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(Rule34Style.header.ignoresSafeArea())
+            .transition(.move(edge: .leading))
         }
-        return "Search: “\(store.activeQuery)” · Page \(store.page)"
+    }
+
+    private func menuSectionTitle(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(.system(size: 10, weight: .bold))
+            .tracking(1.2)
+            .foregroundStyle(Rule34Style.muted)
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 6)
+    }
+
+    private var menuDivider: some View {
+        Rectangle()
+            .fill(Rule34Style.line)
+            .frame(height: 0.5)
+            .padding(.vertical, 6)
+    }
+
+    private func menuRow(title: String, icon: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Rule34Style.accentLight)
+                .frame(width: 24)
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Rule34Style.muted)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+    }
+
+    private func menuSortButton(_ sort: Rule34Sort, icon: String) -> some View {
+        Button {
+            closeMenu()
+            Task { await store.setSort(sort) }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(store.sort == sort ? Rule34Style.accentLight : Rule34Style.muted)
+                    .frame(width: 24)
+                Text(sort.title)
+                    .font(.system(size: 15, weight: store.sort == sort ? .bold : .semibold))
+                    .foregroundStyle(store.sort == sort ? Rule34Style.accentLight : .white)
+                Spacer(minLength: 0)
+                if store.sort == sort {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Rule34Style.accentLight)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func menuLink(title: String, icon: String, route: Rule34Route) -> some View {
+        NavigationLink(value: route) {
+            menuRow(title: title, icon: icon)
+        }
+        .buttonStyle(.plain)
+        .simultaneousGesture(TapGesture().onEnded {
+            withAnimation(.easeOut(duration: 0.18)) { showMenu = false }
+        })
+    }
+
+    private func closeMenu() {
+        withAnimation(.easeOut(duration: 0.18)) { showMenu = false }
+    }
+
+    private func openAccount() {
+        theme.tapFeedback()
+        if SourceAccountStore.shared.isSignedIn("rule34video") {
+            showAccountSheet = true
+        } else {
+            loginSource = SourceAccountStore.shared.descriptor("rule34video")
+        }
+    }
+
+    private func applyFilter(_ filter: Rule34Filter) {
+        let text = filter.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let category = filter.category {
+            Task { await store.setSort(filter.sort) }
+            path.append(Rule34Route.category(category))
+        } else if !text.isEmpty {
+            Task { await store.setSort(filter.sort) }
+            path.append(Rule34Route.search(text))
+        } else {
+            Task { await store.setSort(filter.sort) }
+        }
     }
 }

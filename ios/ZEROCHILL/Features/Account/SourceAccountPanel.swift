@@ -1,0 +1,136 @@
+import SwiftUI
+
+/// Small account panel opened from the RedGifs or R34V header account button.
+/// Shows login status, lets the user log in again, syncs imported data and opens the site.
+struct SourceAccountPanel: View {
+    let sourceID: String
+    let displayName: String
+    let siteURL: URL
+    let background: Color
+    let surface: Color
+    let accent: Color
+    let textColor: Color
+    let mutedColor: Color
+    let onChanged: () -> Void
+
+    @EnvironmentObject private var theme: AppTheme
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var accounts = SourceAccountStore.shared
+    @State private var loginSource: SourceLoginDescriptor?
+
+    private var signedIn: Bool { accounts.isSignedIn(sourceID) }
+    private var syncing: Bool { accounts.isSyncing(sourceID) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    Text(displayName + " account")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(textColor)
+                    Spacer(minLength: 0)
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(textColor)
+                            .frame(width: 32, height: 32)
+                            .background(surface, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 8) {
+                        Image(systemName: signedIn ? "checkmark.circle.fill" : "person.crop.circle")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(signedIn ? Color.green : mutedColor)
+                        Text(signedIn ? "Signed in to \(displayName)" : "Not signed in")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(textColor)
+                    }
+                    Text(signedIn
+                         ? "ZEROCHILL can import your favorites, likes and followed creators from \(displayName)."
+                         : "Log in to \(displayName) to import your favorites, likes and followed creators.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(mutedColor)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if signedIn {
+                        Button {
+                            Task {
+                                await accounts.sync(sourceID)
+                                onChanged()
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if syncing {
+                                    ProgressView().controlSize(.small).tint(.white)
+                                }
+                                Text(syncing ? "Syncing…" : "Sync now")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(syncing)
+                    }
+
+                    Button {
+                        loginSource = accounts.descriptor(sourceID)
+                    } label: {
+                        Text(signedIn ? "Log in again" : "Log in to \(displayName)")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(signedIn ? surface : accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    if let message = accounts.messages[sourceID] ?? accounts.errors[sourceID], !message.isEmpty {
+                        Text(message)
+                            .font(.system(size: 12))
+                            .foregroundStyle(mutedColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Link(destination: siteURL) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "safari")
+                            Text("Open \(displayName)")
+                        }
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(textColor)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .padding(16)
+        }
+        .scrollIndicators(.hidden)
+        .background(background.ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationBackground(background)
+        .sheet(item: $loginSource, onDismiss: {
+            Task {
+                await accounts.sync(sourceID)
+                onChanged()
+            }
+        }) { source in
+            SourceLoginView(descriptor: source)
+                .environmentObject(theme)
+        }
+    }
+}

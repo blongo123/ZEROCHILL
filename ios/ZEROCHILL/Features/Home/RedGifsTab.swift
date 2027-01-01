@@ -1,12 +1,14 @@
 import SwiftUI
 
-/// Colors and helpers that match the RedGifs site inside the Feed tab.
+/// Colors that match the RedGifs mobile site inside the Feed tab.
 enum RedGifsStyle {
-    static let background = Color(hex: 0x0D0D10)
-    static let card = Color(hex: 0x1A1A1F)
+    static let background = Color(hex: 0x0B0B0D)
+    static let card = Color(hex: 0x18181C)
+    static let red = Color(hex: 0xE5194D)
     static let pink = Color(hex: 0xFF2A5E)
+    static let yellow = Color(hex: 0xE4FF3D)
     static let textMuted = Color(hex: 0x9A9AA5)
-    static let imageHeaders = [
+    static let imageHeaders: [String: String] = [
         "User-Agent": RedGifsService.userAgent,
         "Referer": "https://www.redgifs.com/"
     ]
@@ -16,6 +18,8 @@ enum RedGifsStyle {
 enum RedGifsRoute: Hashable {
     case detail(MediaItem)
     case listing(RedGifsListing)
+    case search
+    case niches
 }
 
 /// One creator, niche, tag or search listing inside the Feed tab.
@@ -32,7 +36,7 @@ struct RedGifsListing: Hashable {
     let kind: Kind
 }
 
-/// Loads the RedGifs home feeds (For You and Trending), search results and niches.
+/// Loads the RedGifs home feeds: For You (when signed in) and Trending.
 @MainActor
 final class RedGifsFeedStore: ObservableObject {
     enum HomeTab: String, CaseIterable, Identifiable {
@@ -49,32 +53,8 @@ final class RedGifsFeedStore: ObservableObject {
         }
     }
 
-    enum SearchTab: String, CaseIterable, Identifiable {
-        case gifs
-        case creators
-        case niches
-
-        var id: String { rawValue }
-
-        var title: String {
-            switch self {
-            case .gifs: return "GIFs"
-            case .creators: return "Creators"
-            case .niches: return "Niches"
-            }
-        }
-    }
-
-    @Published var query = ""
-    @Published private(set) var activeQuery = ""
     @Published var homeTab: HomeTab = .trending
-    @Published var order: RedGifsOrder = .trending
-    @Published var searchTab: SearchTab = .gifs
     @Published private(set) var items: [MediaItem] = []
-    @Published private(set) var creators: [RedGifsUser] = []
-    @Published private(set) var niches: [RedGifsNiche] = []
-    @Published private(set) var suggestionTags: [String] = []
-    @Published private(set) var homeNiches: [RedGifsNiche] = []
     @Published private(set) var isLoading = false
     @Published private(set) var isLoadingMore = false
     @Published private(set) var errorMessage: String?
@@ -93,15 +73,7 @@ final class RedGifsFeedStore: ObservableObject {
             didSetupTab = true
             homeTab = SourceAccountStore.shared.isSignedIn("redgifs") ? .forYou : .trending
         }
-        Task { await self.loadNiches() }
         await reload()
-    }
-
-    func loadNiches() async {
-        guard homeNiches.isEmpty else { return }
-        if let list = try? await RedGifsService.shared.niches(page: 1, count: 18), !list.isEmpty {
-            homeNiches = list
-        }
     }
 
     func switchHome(_ tab: HomeTab) async {
@@ -110,38 +82,9 @@ final class RedGifsFeedStore: ObservableObject {
         await reload()
     }
 
-    func setOrder(_ next: RedGifsOrder) async {
-        guard next != order else { return }
-        order = next
-        await reload()
-    }
-
-    func selectSearchTab(_ tab: SearchTab) {
-        searchTab = tab
-    }
-
-    func submitSearch() async {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            await clearSearch()
-            return
-        }
-        activeQuery = trimmed
-        searchTab = .gifs
-        await reload()
-    }
-
-    func clearSearch() async {
-        query = ""
-        activeQuery = ""
-        creators = []
-        niches = []
-        suggestionTags = []
-        await reload()
-    }
-
     func reloadAfterLogin() async {
         requiresLogin = false
+        if homeTab != .forYou { homeTab = .forYou }
         await reload()
     }
 
@@ -150,11 +93,6 @@ final class RedGifsFeedStore: ObservableObject {
         let started = generation
         page = 1
         items = []
-        if activeQuery.isEmpty {
-            creators = []
-            niches = []
-            suggestionTags = []
-        }
         errorMessage = nil
         requiresLogin = false
         hasMore = false
@@ -165,17 +103,9 @@ final class RedGifsFeedStore: ObservableObject {
     }
 
     func loadMore() {
-        guard !isLoading, !isLoadingMore, hasMore else { return }
+        guard !isLoading, !isLoadingMore, hasMore, homeTab == .trending else { return }
         Task { await fetch(reset: false) }
     }
-
-    func didAppear(_ item: MediaItem) {
-        if item.id == items.last?.id {
-            loadMore()
-        }
-    }
-
-    // MARK: - Fetching
 
     private func fetch(reset: Bool) async {
         let started = generation
@@ -187,21 +117,9 @@ final class RedGifsFeedStore: ObservableObject {
             }
         }
         do {
-            if !activeQuery.isEmpty {
-                let result = try await RedGifsService.shared.search(query: activeQuery, order: order, page: page)
+            if homeTab == .trending {
+                let result = try await RedGifsService.shared.search(query: "", order: .trending, page: page)
                 guard generation == started else { return }
-                applySearchMeta(result, reset: reset)
-                let mapped = result.gifs.compactMap { RedGifsSource.item(from: $0) }.filter { $0.kind == .video }
-                guard append(mapped) else {
-                    hasMore = false
-                    if items.isEmpty { errorMessage = "No RedGifs GIFs matched “\(activeQuery)”." }
-                    return
-                }
-                hasMore = result.hasMore
-            } else if homeTab == .trending {
-                let result = try await RedGifsService.shared.search(query: "", order: order, page: page)
-                guard generation == started else { return }
-                if reset { suggestionTags = result.tags }
                 let mapped = result.gifs.compactMap { RedGifsSource.item(from: $0) }.filter { $0.kind == .video }
                 guard append(mapped) else {
                     hasMore = false
@@ -221,7 +139,7 @@ final class RedGifsFeedStore: ObservableObject {
                 guard generation == started else { return }
                 guard append(mapped) else {
                     hasMore = false
-                    if items.isEmpty { errorMessage = "Nothing came back for For You yet. Follow creators or like GIFs on RedGifs, or try Trending." }
+                    if items.isEmpty { errorMessage = "Nothing came back for For You yet. Like GIFs or follow creators on RedGifs, or try Trending." }
                     return
                 }
                 hasMore = false
@@ -230,7 +148,7 @@ final class RedGifsFeedStore: ObservableObject {
             return
         } catch let error as SourceError {
             guard generation == started else { return }
-            if homeTab == .forYou, activeQuery.isEmpty, case .blocked = error {
+            if homeTab == .forYou, case .blocked = error {
                 requiresLogin = true
                 items = []
                 return
@@ -244,28 +162,17 @@ final class RedGifsFeedStore: ObservableObject {
 
     private func append(_ mapped: [MediaItem]) -> Bool {
         let known = Set(items.map { $0.id })
-        let fresh = mapped.filter { !known.contains($0.id) }
+        var fresh: [MediaItem] = []
+        for item in mapped where !known.contains(item.id) {
+            fresh.append(item)
+        }
         guard !fresh.isEmpty else { return false }
         items.append(contentsOf: fresh)
         page += 1
         return true
     }
 
-    private func applySearchMeta(_ result: RedGifsSearchResult, reset: Bool) {
-        if reset {
-            creators = result.users
-            niches = result.niches
-            suggestionTags = result.tags
-        } else {
-            let knownUsers = Set(creators.map { $0.id })
-            creators.append(contentsOf: result.users.filter { !knownUsers.contains($0.id) })
-            let knownNiches = Set(niches.map { $0.id })
-            niches.append(contentsOf: result.niches.filter { !knownNiches.contains($0.id) })
-        }
-    }
-
     /// For You: the account's liked GIFs mixed with recent GIFs from followed creators.
-    /// Falls back to Trending when the account has no likes or follows yet.
     private func fetchForYou() async throws -> [MediaItem] {
         let service = RedGifsService.shared
         let followingItems = (try? await service.following(page: 1))?.items ?? []
@@ -345,6 +252,204 @@ final class RedGifsFeedStore: ObservableObject {
     }
 }
 
+/// Search screen state: suggestions, result tabs, order and paging.
+@MainActor
+final class RedGifsSearchStore: ObservableObject {
+    enum SearchTab: String, CaseIterable, Identifiable {
+        case gifs
+        case creators
+        case niches
+        case tags
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .gifs: return "GIFs"
+            case .creators: return "Creators"
+            case .niches: return "Niches"
+            case .tags: return "Tags"
+            }
+        }
+    }
+
+    @Published var query = ""
+    @Published private(set) var activeQuery = ""
+    @Published var searchTab: SearchTab = .gifs
+    @Published var order: RedGifsOrder = .trending
+    @Published private(set) var items: [MediaItem] = []
+    @Published private(set) var creators: [RedGifsUser] = []
+    @Published private(set) var niches: [RedGifsNiche] = []
+    @Published private(set) var tags: [String] = []
+    @Published private(set) var trendingTags: [String] = []
+    @Published private(set) var suggestedNiches: [RedGifsNiche] = []
+    @Published private(set) var recentSearches: [String] = []
+    @Published private(set) var isLoading = false
+    @Published private(set) var isLoadingMore = false
+    @Published private(set) var isLoadingSuggestions = false
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var hasMore = false
+
+    private let recentKey = "zc.redgifs.recentSearches.v1"
+    private var page = 1
+    private var generation = 0
+    private var didLoadSuggestions = false
+
+    init() {
+        recentSearches = UserDefaults.standard.stringArray(forKey: recentKey) ?? []
+    }
+
+    func loadSuggestions() async {
+        guard !didLoadSuggestions else { return }
+        didLoadSuggestions = true
+        isLoadingSuggestions = true
+        defer { isLoadingSuggestions = false }
+        if let list = try? await RedGifsService.shared.niches(page: 1, count: 20), !list.isEmpty {
+            suggestedNiches = list
+        }
+        if let result = try? await RedGifsService.shared.search(query: "", order: .trending, page: 1) {
+            trendingTags = Array(result.tags.prefix(28))
+        }
+    }
+
+    func submitSearch() async {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            await clearSearch()
+            return
+        }
+        addRecent(trimmed)
+        InterestStore.shared.recordSearch(trimmed)
+        activeQuery = trimmed
+        searchTab = .gifs
+        order = .trending
+        await reload()
+    }
+
+    func search(for text: String) async {
+        query = text
+        await submitSearch()
+    }
+
+    func clearSearch() async {
+        query = ""
+        activeQuery = ""
+        items = []
+        creators = []
+        niches = []
+        tags = []
+        errorMessage = nil
+        hasMore = false
+    }
+
+    func selectTab(_ tab: SearchTab) {
+        searchTab = tab
+    }
+
+    func setOrder(_ next: RedGifsOrder) async {
+        guard next != order else { return }
+        order = next
+        if !activeQuery.isEmpty {
+            searchTab = .gifs
+            await reload()
+        }
+    }
+
+    func clearRecent() {
+        recentSearches = []
+        UserDefaults.standard.removeObject(forKey: recentKey)
+    }
+
+    func reload() async {
+        guard !activeQuery.isEmpty else { return }
+        generation += 1
+        let started = generation
+        page = 1
+        items = []
+        creators = []
+        niches = []
+        tags = []
+        errorMessage = nil
+        hasMore = false
+        isLoading = true
+        isLoadingMore = false
+        defer { if generation == started { isLoading = false } }
+        await fetch(reset: true)
+    }
+
+    func loadMore() {
+        guard !isLoading, !isLoadingMore, hasMore, !activeQuery.isEmpty else { return }
+        Task { await fetch(reset: false) }
+    }
+
+    private func fetch(reset: Bool) async {
+        guard !activeQuery.isEmpty else { return }
+        let started = generation
+        if reset { isLoading = true } else { isLoadingMore = true }
+        defer {
+            if generation == started {
+                isLoading = false
+                isLoadingMore = false
+            }
+        }
+        do {
+            let result = try await RedGifsService.shared.search(query: activeQuery, order: order, page: page)
+            guard generation == started else { return }
+            applyMeta(result, reset: reset)
+            let mapped = result.gifs.compactMap { RedGifsSource.item(from: $0) }.filter { $0.kind == .video }
+            let known = Set(items.map { $0.id })
+            var fresh: [MediaItem] = []
+            for item in mapped where !known.contains(item.id) {
+                fresh.append(item)
+            }
+            if fresh.isEmpty {
+                hasMore = false
+                if items.isEmpty && searchTab == .gifs {
+                    errorMessage = "No GIFs matched “" + activeQuery + "”."
+                }
+            } else {
+                items.append(contentsOf: fresh)
+                page += 1
+                hasMore = result.hasMore
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard generation == started else { return }
+            if items.isEmpty { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func applyMeta(_ result: RedGifsSearchResult, reset: Bool) {
+        if reset {
+            creators = result.users
+            niches = result.niches
+            tags = result.tags
+            return
+        }
+        let knownUsers = Set(creators.map { $0.id })
+        for user in result.users where !knownUsers.contains(user.id) {
+            creators.append(user)
+        }
+        let knownNiches = Set(niches.map { $0.id })
+        for niche in result.niches where !knownNiches.contains(niche.id) {
+            niches.append(niche)
+        }
+        let knownTags = Set(tags.map { $0.lowercased() })
+        for tag in result.tags where !knownTags.contains(tag.lowercased()) {
+            tags.append(tag)
+        }
+    }
+
+    private func addRecent(_ text: String) {
+        var list = recentSearches.filter { $0.lowercased() != text.lowercased() }
+        list.insert(text, at: 0)
+        if list.count > 10 { list = Array(list.prefix(10)) }
+        recentSearches = list
+        UserDefaults.standard.set(list, forKey: recentKey)
+    }
+}
+
 /// Loads one creator, niche, tag or search listing inside the Feed tab.
 @MainActor
 final class RedGifsListingStore: ObservableObject {
@@ -365,7 +470,10 @@ final class RedGifsListingStore: ObservableObject {
             return
         }
         listing = next
-        order = .trending
+        switch next.kind {
+        case .creator: order = .latest
+        default: order = .trending
+        }
         await reload()
     }
 
@@ -438,7 +546,10 @@ final class RedGifsListingStore: ObservableObject {
             guard generation == started else { return }
             let mapped = gifs.compactMap { RedGifsSource.item(from: $0) }.filter { $0.kind == .video }
             let known = Set(items.map { $0.id })
-            let fresh = mapped.filter { !known.contains($0.id) }
+            var fresh: [MediaItem] = []
+            for item in mapped where !known.contains(item.id) {
+                fresh.append(item)
+            }
             guard !fresh.isEmpty else {
                 hasMore = false
                 if items.isEmpty { errorMessage = "No GIFs came back from RedGifs." }
@@ -456,43 +567,33 @@ final class RedGifsListingStore: ObservableObject {
     }
 }
 
-/// Feed tab: RedGifs only. Mirrors the RedGifs site: logo and search bar, For You and
-/// Trending tabs, Trending / Top This Week / Top This Month / Latest sorting, niche
-/// shortcuts, a GIF grid, creator and niche search, and detail pages with related GIFs.
+/// Feed tab: RedGifs only. Mirrors the RedGifs mobile site: RG logo, search pill,
+/// account and menu buttons, For You / Trending tabs and a full-screen vertical feed.
 @MainActor
 struct RedGifsTab: View {
     @EnvironmentObject private var theme: AppTheme
     @StateObject private var store = RedGifsFeedStore()
+    @State private var path = NavigationPath()
+    @State private var showMenu = false
+    @State private var showAccountSheet = false
     @State private var loginSource: SourceLoginDescriptor?
 
-    private let columns = [GridItem(.adaptive(minimum: 148), spacing: 6)]
-
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                topBar
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        if store.activeQuery.isEmpty {
-                            homeTabs
-                            nicheRow
-                            if store.homeTab == .trending {
-                                orderBar
-                            }
-                        } else {
-                            searchTabs
-                            tagSuggestions
-                        }
-                        content
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.top, 6)
-                    .padding(.bottom, 24)
-                    .readableWidth(1120)
+        NavigationStack(path: $path) {
+            ZStack(alignment: .leading) {
+                VStack(spacing: 0) {
+                    header
+                    homeTabs
+                    content
                 }
-                .scrollIndicators(.hidden)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background(RedGifsStyle.background.ignoresSafeArea())
+
+                if showMenu {
+                    menuOverlay
+                }
             }
-            .background(RedGifsStyle.background.ignoresSafeArea())
+            .animation(.easeOut(duration: 0.2), value: showMenu)
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: RedGifsRoute.self) { route in
                 switch route {
@@ -500,15 +601,14 @@ struct RedGifsTab: View {
                     RedGifsDetailView(item: item)
                 case .listing(let listing):
                     RedGifsListingView(listing: listing)
+                case .search:
+                    RedGifsSearchView()
+                case .niches:
+                    RedGifsNichesView()
                 }
             }
         }
         .task { await store.loadIfNeeded() }
-        .onChange(of: store.query) { _, newValue in
-            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !store.activeQuery.isEmpty {
-                Task { await store.clearSearch() }
-            }
-        }
         .sheet(item: $loginSource, onDismiss: {
             Task {
                 await SourceAccountStore.shared.sync("redgifs")
@@ -518,243 +618,197 @@ struct RedGifsTab: View {
             SourceLoginView(descriptor: source)
                 .environmentObject(theme)
         }
+        .sheet(isPresented: $showAccountSheet) {
+            SourceAccountPanel(
+                sourceID: "redgifs",
+                displayName: "RedGifs",
+                siteURL: URL(string: "https://www.redgifs.com/") ?? URL(string: "https://www.redgifs.com/")!,
+                background: RedGifsStyle.background,
+                surface: RedGifsStyle.card,
+                accent: RedGifsStyle.red,
+                textColor: .white,
+                mutedColor: RedGifsStyle.textMuted,
+                onChanged: {
+                    Task { await store.reloadAfterLogin() }
+                }
+            )
+            .environmentObject(theme)
+        }
     }
 
     // MARK: - Header
 
-    private var topBar: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                HStack(spacing: 0) {
-                    Text("Red").foregroundStyle(.white)
-                    Text("GIFs").foregroundStyle(RedGifsStyle.pink)
-                }
-                .font(.system(size: 25, weight: .heavy, design: .rounded))
+    private var header: some View {
+        HStack(spacing: 10) {
+            Text("RG")
+                .font(.system(size: 31, weight: .black, design: .rounded))
+                .kerning(-2)
+                .foregroundStyle(RedGifsStyle.red)
                 .accessibilityLabel("RedGifs")
-                Spacer(minLength: 0)
-                Text("RedGifs only")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(RedGifsStyle.textMuted)
+
+            NavigationLink(value: RedGifsRoute.search) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                    Text("Search RedGIFs..")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 42)
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.55), lineWidth: 1.2)
+                )
+                .contentShape(Capsule())
             }
-            searchField
+            .buttonStyle(.plain)
+            .accessibilityLabel("Search RedGifs")
+
+            Button {
+                openAccount()
+            } label: {
+                Image(systemName: "person")
+                    .font(.system(size: 23, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 42)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("RedGifs account")
+
+            Button {
+                theme.tapFeedback()
+                withAnimation(.easeOut(duration: 0.2)) { showMenu = true }
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(RedGifsStyle.yellow)
+                        .frame(width: 42, height: 42)
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 17, weight: .heavy))
+                        .foregroundStyle(.black)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Menu")
         }
         .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .padding(.top, 6)
         .padding(.bottom, 8)
         .background(RedGifsStyle.background)
     }
 
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(RedGifsStyle.textMuted)
-            TextField("Search RedGifs", text: $store.query)
-                .font(theme.font(size: 14))
-                .foregroundStyle(.white)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .submitLabel(.search)
-                .onSubmit { Task { await store.submitSearch() } }
-            if !store.query.isEmpty {
-                Button {
-                    store.query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(RedGifsStyle.textMuted)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.8)
-        )
-    }
-
     private var homeTabs: some View {
-        HStack(spacing: 22) {
-            ForEach(RedGifsFeedStore.HomeTab.allCases) { tab in
-                Button {
-                    theme.tapFeedback()
-                    Task { await store.switchHome(tab) }
-                } label: {
-                    VStack(spacing: 6) {
-                        Text(tab.title)
-                            .font(.system(size: 15, weight: store.homeTab == tab ? .bold : .semibold))
-                            .foregroundStyle(store.homeTab == tab ? .white : RedGifsStyle.textMuted)
-                        Capsule()
-                            .fill(store.homeTab == tab ? RedGifsStyle.pink : Color.clear)
-                            .frame(height: 3)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(store.homeTab == tab ? [.isButton, .isSelected] : .isButton)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.top, 2)
-    }
-
-    @ViewBuilder
-    private var nicheRow: some View {
-        if !store.homeNiches.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(store.homeNiches) { niche in
-                        NavigationLink(value: RedGifsRoute.listing(
-                            RedGifsListing(title: niche.name, subtitle: nicheSubtitle(niche), kind: .niche(niche.id))
-                        )) {
-                            VStack(spacing: 5) {
-                                RemoteImage(url: URL(string: niche.thumbnail ?? ""), headers: RedGifsStyle.imageHeaders)
-                                    .frame(width: 58, height: 58)
-                                    .clipShape(Circle())
-                                    .background(RedGifsStyle.card)
-                                    .overlay(Circle().strokeBorder(RedGifsStyle.pink.opacity(0.55), lineWidth: 1.2))
-                                Text(niche.name)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(.white.opacity(0.9))
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.center)
-                                    .frame(width: 68)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-        }
-    }
-
-    private func nicheSubtitle(_ niche: RedGifsNiche) -> String {
-        var parts: [String] = []
-        if let gifs = niche.gifs { parts.append(RedGifsFormat.count(gifs) + " GIFs") }
-        if let subscribers = niche.subscribers { parts.append(RedGifsFormat.count(subscribers) + " followers") }
-        return parts.isEmpty ? "Niche" : parts.joined(separator: " · ")
-    }
-
-    private var orderBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 16) {
-                ForEach(RedGifsOrder.allCases) { option in
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(RedGifsFeedStore.HomeTab.allCases) { tab in
                     Button {
                         theme.tapFeedback()
-                        Task { await store.setOrder(option) }
+                        Task { await store.switchHome(tab) }
                     } label: {
-                        Text(option.title)
-                            .font(.system(size: 13, weight: store.order == option ? .bold : .semibold))
-                            .foregroundStyle(store.order == option ? .white : RedGifsStyle.textMuted)
-                            .padding(.vertical, 5)
-                            .overlay(alignment: .bottom) {
-                                if store.order == option {
-                                    Capsule()
-                                        .fill(RedGifsStyle.pink)
-                                        .frame(height: 2)
-                                }
-                            }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 2)
-        }
-    }
-
-    private var searchTabs: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(RedGifsFeedStore.SearchTab.allCases) { tab in
-                    Button {
-                        theme.tapFeedback()
-                        store.selectSearchTab(tab)
-                    } label: {
-                        HStack(spacing: 5) {
+                        VStack(spacing: 0) {
                             Text(tab.title)
-                            Text(searchCount(tab))
-                                .opacity(0.7)
+                                .font(.system(size: 15, weight: store.homeTab == tab ? .bold : .medium))
+                                .foregroundStyle(.white.opacity(store.homeTab == tab ? 1 : 0.72))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                            Rectangle()
+                                .fill(store.homeTab == tab ? Color.white : Color.clear)
+                                .frame(height: 3.5)
                         }
-                        .font(.system(size: 13, weight: store.searchTab == tab ? .bold : .semibold))
-                        .foregroundStyle(store.searchTab == tab ? .white : .white.opacity(0.82))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(
-                            store.searchTab == tab ? RedGifsStyle.pink : RedGifsStyle.card,
-                            in: Capsule(style: .continuous)
-                        )
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(store.homeTab == tab ? [.isButton, .isSelected] : .isButton)
                 }
             }
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 0.5)
         }
+        .background(RedGifsStyle.background)
     }
-
-    private func searchCount(_ tab: RedGifsFeedStore.SearchTab) -> String {
-        switch tab {
-        case .gifs: return "\(store.items.count)"
-        case .creators: return "\(store.creators.count)"
-        case .niches: return "\(store.niches.count)"
-        }
-    }
-
-    @ViewBuilder
-    private var tagSuggestions: some View {
-        if store.searchTab == .gifs && !store.suggestionTags.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(Array(store.suggestionTags.prefix(14)), id: \.self) { tag in
-                        NavigationLink(value: RedGifsRoute.listing(
-                            RedGifsListing(title: tag, subtitle: "Tag", kind: .tag(tag))
-                        )) {
-                            Text(tag)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.88))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(RedGifsStyle.card, in: Capsule(style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - Content
 
     @ViewBuilder
     private var content: some View {
-        if store.activeQuery.isEmpty && store.homeTab == .forYou && store.requiresLogin {
-            loginCard
-        } else if !store.activeQuery.isEmpty && store.searchTab == .creators {
-            creatorsContent
-        } else if !store.activeQuery.isEmpty && store.searchTab == .niches {
-            nichesContent
+        if store.homeTab == .forYou && store.requiresLogin {
+            loginPrompt
+        } else if store.isLoading && store.items.isEmpty {
+            loadingView
+        } else if store.items.isEmpty, let error = store.errorMessage {
+            errorView(error)
+        } else if store.items.isEmpty {
+            errorView("No videos came back from RedGifs. Try again.")
         } else {
-            gifsContent
+            RedGifsReelFeed(store: store, onOpen: { item in
+                path.append(RedGifsRoute.detail(item))
+            })
+            .id(store.homeTab)
         }
     }
 
-    private var loginCard: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "lock.fill")
-                .font(.system(size: 28, weight: .semibold))
-                .foregroundStyle(RedGifsStyle.pink)
-            Text("You must be signed in to view the “For You” feed.")
-                .font(.system(size: 17, weight: .bold))
+    private var loadingView: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.large)
+                .tint(.white)
+            Text("Loading RedGIFs…")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(RedGifsStyle.textMuted)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RedGifsStyle.background)
+    }
+
+    private func errorView(_ message: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundStyle(RedGifsStyle.red)
+            Text("RedGifs did not load")
+                .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(.white)
+            Text(message)
+                .font(.system(size: 13))
+                .foregroundStyle(RedGifsStyle.textMuted)
                 .multilineTextAlignment(.center)
-            Text("Sign in with your RedGifs account. ZEROCHILL also imports your likes and followed creators.")
-                .font(theme.font(size: 13))
+                .padding(.horizontal, 28)
+            Button {
+                theme.tapFeedback()
+                Task { await store.reload() }
+            } label: {
+                Text("Try again")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 10)
+                    .background(RedGifsStyle.red, in: Capsule(style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RedGifsStyle.background)
+    }
+
+    private var loginPrompt: some View {
+        VStack(spacing: 14) {
+            Spacer(minLength: 30)
+            Text("RG")
+                .font(.system(size: 44, weight: .black, design: .rounded))
+                .kerning(-2)
+                .foregroundStyle(RedGifsStyle.red)
+            Text("For You")
+                .font(.system(size: 23, weight: .bold))
+                .foregroundStyle(.white)
+            Text("Log in to RedGifs to see your likes and followed creators here.")
+                .font(.system(size: 13))
                 .foregroundStyle(RedGifsStyle.textMuted)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 30)
             Button {
                 theme.tapFeedback()
                 loginSource = SourceAccountStore.shared.descriptor("redgifs")
@@ -762,9 +816,9 @@ struct RedGifsTab: View {
                 Text("Log In")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
+                    .frame(width: 220)
                     .padding(.vertical, 12)
-                    .background(RedGifsStyle.pink, in: Capsule(style: .continuous))
+                    .background(RedGifsStyle.red, in: Capsule(style: .continuous))
             }
             .buttonStyle(.plain)
             Button {
@@ -774,115 +828,133 @@ struct RedGifsTab: View {
                 Text("Go to Trending")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
+                    .frame(width: 220)
                     .padding(.vertical, 11)
                     .background(RedGifsStyle.card, in: Capsule(style: .continuous))
                     .overlay(
                         Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.1), lineWidth: 0.8)
+                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
                     )
             }
             .buttonStyle(.plain)
+            Spacer(minLength: 20)
         }
-        .padding(20)
-        .frame(maxWidth: .infinity)
-        .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .padding(.top, 20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RedGifsStyle.background)
     }
 
-    @ViewBuilder
-    private var gifsContent: some View {
-        if store.items.isEmpty {
-            if store.isLoading {
-                LoadingStateView(message: "Loading RedGifs…")
-                    .padding(.top, 30)
-            } else if let error = store.errorMessage {
-                StateMessageView(
-                    icon: "wifi.exclamationmark",
-                    title: "RedGifs did not load",
-                    message: error,
-                    actionTitle: "Try again",
-                    action: { Task { await store.reload() } },
-                    isError: true
-                )
-                .padding(.top, 16)
-            } else {
-                StateMessageView(
-                    icon: "flame.fill",
-                    title: "No RedGifs videos",
-                    message: "Try another search, sort or niche.",
-                    actionTitle: "Refresh",
-                    action: { Task { await store.reload() } }
-                )
-                .padding(.top, 16)
-            }
-        } else {
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(store.items) { item in
-                    NavigationLink(value: RedGifsRoute.detail(item)) {
-                        RedGifsGridCard(item: item)
-                    }
-                    .buttonStyle(.plain)
-                    .onAppear { store.didAppear(item) }
+    // MARK: - Side menu
+
+    private var menuOverlay: some View {
+        ZStack(alignment: .leading) {
+            Color.black.opacity(0.6)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    withAnimation(.easeOut(duration: 0.18)) { showMenu = false }
                 }
-            }
-            if store.isLoadingMore {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    Spacer()
-                    ProgressView().tint(RedGifsStyle.pink)
-                    Spacer()
-                }
-                .padding(.vertical, 14)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var creatorsContent: some View {
-        if store.creators.isEmpty {
-            if store.isLoading {
-                LoadingStateView(message: "Searching RedGifs creators…")
-            } else {
-                StateMessageView(
-                    icon: "person.2",
-                    title: "No creators found",
-                    message: "Try another name on RedGifs."
-                )
-                .padding(.top, 12)
-            }
-        } else {
-            LazyVStack(spacing: 8) {
-                ForEach(store.creators) { user in
-                    RedGifsCreatorRow(user: user)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var nichesContent: some View {
-        if store.niches.isEmpty {
-            if store.isLoading {
-                LoadingStateView(message: "Searching RedGifs niches…")
-            } else {
-                StateMessageView(
-                    icon: "square.grid.2x2",
-                    title: "No niches found",
-                    message: "Try another word on RedGifs."
-                )
-                .padding(.top, 12)
-            }
-        } else {
-            LazyVStack(spacing: 8) {
-                ForEach(store.niches) { niche in
-                    NavigationLink(value: RedGifsRoute.listing(
-                        RedGifsListing(title: niche.name, subtitle: nicheSubtitle(niche), kind: .niche(niche.id))
-                    )) {
-                        RedGifsNicheRow(niche: niche)
+                    Text("RG")
+                        .font(.system(size: 30, weight: .black, design: .rounded))
+                        .kerning(-2)
+                        .foregroundStyle(RedGifsStyle.red)
+                    Spacer(minLength: 0)
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) { showMenu = false }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(RedGifsStyle.background, in: Circle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Close menu")
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+                Rectangle().fill(Color.white.opacity(0.1)).frame(height: 0.5)
+
+                drawerButton(title: "For You", icon: "sparkles") {
+                    closeMenu()
+                    Task { await store.switchHome(.forYou) }
+                }
+                drawerButton(title: "Trending", icon: "flame.fill") {
+                    closeMenu()
+                    Task { await store.switchHome(.trending) }
+                }
+                drawerLink(title: "Search", icon: "magnifyingglass", route: .search)
+                drawerLink(title: "Niches", icon: "square.grid.2x2.fill", route: .niches)
+                Rectangle().fill(Color.white.opacity(0.1)).frame(height: 0.5).padding(.vertical, 6)
+
+                drawerButton(title: SourceAccountStore.shared.isSignedIn("redgifs") ? "Account" : "Log In", icon: "person.crop.circle") {
+                    closeMenu()
+                    openAccount()
+                }
+                Link(destination: URL(string: "https://www.redgifs.com/") ?? URL(string: "https://www.redgifs.com/")!) {
+                    drawerRow(title: "Open RedGifs", icon: "safari")
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+                Text("RedGIFs only")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(RedGifsStyle.textMuted)
+                    .padding(16)
             }
+            .frame(width: 300)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(RedGifsStyle.card.ignoresSafeArea())
+            .transition(.move(edge: .leading))
+        }
+    }
+
+    private func drawerRow(title: String, icon: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(RedGifsStyle.red)
+                .frame(width: 24)
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(RedGifsStyle.textMuted)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .contentShape(Rectangle())
+    }
+
+    private func drawerButton(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            drawerRow(title: title, icon: icon)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func drawerLink(title: String, icon: String, route: RedGifsRoute) -> some View {
+        NavigationLink(value: route) {
+            drawerRow(title: title, icon: icon)
+        }
+        .buttonStyle(.plain)
+        .simultaneousGesture(TapGesture().onEnded {
+            withAnimation(.easeOut(duration: 0.18)) { showMenu = false }
+        })
+    }
+
+    private func closeMenu() {
+        withAnimation(.easeOut(duration: 0.18)) { showMenu = false }
+    }
+
+    private func openAccount() {
+        theme.tapFeedback()
+        if SourceAccountStore.shared.isSignedIn("redgifs") {
+            showAccountSheet = true
+        } else {
+            loginSource = SourceAccountStore.shared.descriptor("redgifs")
         }
     }
 }

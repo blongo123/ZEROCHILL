@@ -468,6 +468,16 @@ struct MediaPost: Identifiable, Hashable, Codable {
     var popularity: Int?
     var views: Int?
     var ratingPercent: Int?
+    /// Relative upload time text from the listing card (Rule34Video), like "58 minutes ago".
+    var addedText: String?
+    /// Comment count shown on the listing card (Rule34Video).
+    var comments: Int?
+    /// Number of rating votes behind ratingPercent (Rule34Video).
+    var ratingVotes: Int?
+    /// True when the listing card marks the video as HD (Rule34Video).
+    var isHD: Bool?
+    /// Short hover/preview MP4 shown on the site listing card (Rule34Video).
+    var previewURL: String?
 
     init(
         id: String,
@@ -485,7 +495,12 @@ struct MediaPost: Identifiable, Hashable, Codable {
         durationSeconds: Double? = nil,
         popularity: Int? = nil,
         views: Int? = nil,
-        ratingPercent: Int? = nil
+        ratingPercent: Int? = nil,
+        addedText: String? = nil,
+        comments: Int? = nil,
+        ratingVotes: Int? = nil,
+        isHD: Bool? = nil,
+        previewURL: String? = nil
     ) {
         self.id = id
         self.sourceID = sourceID
@@ -503,6 +518,11 @@ struct MediaPost: Identifiable, Hashable, Codable {
         self.popularity = popularity
         self.views = views
         self.ratingPercent = ratingPercent
+        self.addedText = addedText
+        self.comments = comments
+        self.ratingVotes = ratingVotes
+        self.isHD = isHD
+        self.previewURL = previewURL
     }
 
     var shortTitle: String {
@@ -559,11 +579,15 @@ struct MediaPostPage {
     var posts: [MediaPost]
     var hasMore: Bool
     var total: Int?
+    var totalPages: Int?
+    var notice: String?
 
-    init(posts: [MediaPost], hasMore: Bool, total: Int? = nil) {
+    init(posts: [MediaPost], hasMore: Bool, total: Int? = nil, totalPages: Int? = nil, notice: String? = nil) {
         self.posts = posts
         self.hasMore = hasMore
         self.total = total
+        self.totalPages = totalPages
+        self.notice = notice
     }
 
     static func empty() -> MediaPostPage {

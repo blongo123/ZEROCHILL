@@ -11,6 +11,69 @@ enum RedGifsFormat {
         }
         return "\(value)"
     }
+
+    static func nicheMeta(_ niche: RedGifsNiche) -> String {
+        var parts: [String] = []
+        if let gifs = niche.gifs { parts.append(count(gifs) + " GIFs") }
+        if let subscribers = niche.subscribers { parts.append(count(subscribers) + " followers") }
+        return parts.isEmpty ? "Niche" : parts.joined(separator: " · ")
+    }
+
+    static func creatorMeta(_ user: RedGifsUser) -> String {
+        var parts: [String] = []
+        if let followers = user.followers { parts.append(count(followers) + " followers") }
+        if let gifs = user.gifs { parts.append(count(gifs) + " GIFs") }
+        return parts.isEmpty ? "RedGifs creator" : parts.joined(separator: " · ")
+    }
+}
+
+/// Small black header used on pushed RedGifs screens: back button, title and search.
+struct RedGifsSubHeader: View {
+    let title: String
+    var showsSearch: Bool = true
+
+    @EnvironmentObject private var theme: AppTheme
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                theme.tapFeedback()
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 42)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Back")
+
+            Text(title)
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+
+            Spacer(minLength: 0)
+
+            if showsSearch {
+                NavigationLink(value: RedGifsRoute.search) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 42)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Search RedGifs")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 4)
+        .padding(.bottom, 4)
+        .background(RedGifsStyle.background.ignoresSafeArea(edges: .top))
+    }
 }
 
 /// RedGifs-style grid tile: thumbnail, likes, views, duration, creator and title.
@@ -63,32 +126,28 @@ struct RedGifsGridCard: View {
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Color.black.opacity(0.65), in: Capsule(style: .continuous))
+                            .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
                 }
                 .foregroundStyle(.white)
                 .padding(7)
             }
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.7)
-            )
 
             VStack(alignment: .leading, spacing: 2) {
                 if let creator = item.creator, !creator.isEmpty {
                     Text(creator)
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(RedGifsStyle.pink)
+                        .foregroundStyle(RedGifsStyle.red)
                         .lineLimit(1)
                 }
                 Text(item.shortTitle)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(.white.opacity(0.94))
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 3)
             .padding(.top, 6)
             .padding(.bottom, 4)
         }
@@ -100,9 +159,10 @@ struct RedGifsCreatorRow: View {
     let user: RedGifsUser
 
     @EnvironmentObject private var theme: AppTheme
-    @State private var isFollowing = false
+    @ObservedObject private var library = LibraryStore.shared
 
     private var creator: CreatorItem { user.creator }
+    private var isFollowing: Bool { library.isFavoriteCreator(creator.id) }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -116,11 +176,11 @@ struct RedGifsCreatorRow: View {
                         .background(RedGifsStyle.card)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(user.name)
-                            .font(theme.font(size: 15, weight: .bold))
+                            .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
-                        Text(meta)
-                            .font(theme.font(size: 12))
+                        Text(RedGifsFormat.creatorMeta(user))
+                            .font(.system(size: 12))
                             .foregroundStyle(RedGifsStyle.textMuted)
                             .lineLimit(1)
                     }
@@ -132,42 +192,30 @@ struct RedGifsCreatorRow: View {
 
             Button {
                 theme.tapFeedback()
-                isFollowing = LibraryStore.shared.toggleFavoriteCreator(creator)
-                if isFollowing { theme.successFeedback() }
+                let following = library.toggleFavoriteCreator(creator)
+                if following { theme.successFeedback() }
             } label: {
                 Text(isFollowing ? "Following" : "Follow")
-                    .font(theme.font(size: 12, weight: .bold))
-                    .foregroundStyle(isFollowing ? .white : theme.palette.onAccent)
-                    .padding(.horizontal, 12)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 13)
                     .padding(.vertical, 8)
-                    .background(isFollowing ? RedGifsStyle.background : RedGifsStyle.pink, in: Capsule(style: .continuous))
+                    .background(isFollowing ? RedGifsStyle.background : RedGifsStyle.red, in: Capsule(style: .continuous))
                     .overlay(
                         Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(isFollowing ? 0.14 : 0), lineWidth: 0.8)
+                            .strokeBorder(Color.white.opacity(isFollowing ? 0.18 : 0), lineWidth: 0.8)
                     )
             }
             .buttonStyle(.plain)
         }
         .padding(10)
         .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .onAppear {
-            isFollowing = LibraryStore.shared.isFavoriteCreator(creator.id)
-        }
-    }
-
-    private var meta: String {
-        var parts: [String] = []
-        if let followers = user.followers { parts.append(RedGifsFormat.count(followers) + " followers") }
-        if let gifs = user.gifs { parts.append(RedGifsFormat.count(gifs) + " GIFs") }
-        return parts.isEmpty ? "RedGifs creator" : parts.joined(separator: " · ")
     }
 }
 
 /// Niche row used by search results.
 struct RedGifsNicheRow: View {
     let niche: RedGifsNiche
-
-    @EnvironmentObject private var theme: AppTheme
 
     var body: some View {
         HStack(spacing: 10) {
@@ -177,11 +225,11 @@ struct RedGifsNicheRow: View {
                 .background(RedGifsStyle.card)
             VStack(alignment: .leading, spacing: 3) {
                 Text(niche.name)
-                    .font(theme.font(size: 15, weight: .bold))
+                    .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(.white)
                     .lineLimit(2)
-                Text(meta)
-                    .font(theme.font(size: 12))
+                Text(RedGifsFormat.nicheMeta(niche))
+                    .font(.system(size: 12))
                     .foregroundStyle(RedGifsStyle.textMuted)
                     .lineLimit(1)
             }
@@ -193,13 +241,6 @@ struct RedGifsNicheRow: View {
         .padding(10)
         .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
-
-    private var meta: String {
-        var parts: [String] = []
-        if let gifs = niche.gifs { parts.append(RedGifsFormat.count(gifs) + " GIFs") }
-        if let subs = niche.subscribers { parts.append(RedGifsFormat.count(subs) + " followers") }
-        return parts.isEmpty ? "Niche" : parts.joined(separator: " · ")
-    }
 }
 
 /// One creator, niche, tag or search listing page inside the Feed tab.
@@ -208,36 +249,90 @@ struct RedGifsListingView: View {
     let listing: RedGifsListing
 
     @EnvironmentObject private var theme: AppTheme
+    @ObservedObject private var library = LibraryStore.shared
     @StateObject private var store = RedGifsListingStore()
 
-    private let columns = [GridItem(.adaptive(minimum: 148), spacing: 6)]
+    private let columns = [
+        GridItem(.flexible(), spacing: 6),
+        GridItem(.flexible(), spacing: 6)
+    ]
+
+    private var creatorItem: CreatorItem? {
+        guard case .creator(let username) = listing.kind else { return nil }
+        return CreatorItem(
+            name: username,
+            handle: username,
+            pageURL: "https://www.redgifs.com/users/" + username,
+            sourceID: "redgifs",
+            sourceName: "RedGifs"
+        )
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                if let subtitle = listing.subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(theme.font(size: 12, weight: .semibold))
-                        .foregroundStyle(RedGifsStyle.textMuted)
+        VStack(spacing: 0) {
+            RedGifsSubHeader(title: listing.title)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    headerBlock
+                    if !orderChoices.isEmpty {
+                        orderBar
+                    }
+                    content
                 }
-                if !orderChoices.isEmpty {
-                    orderBar
-                }
-                content
+                .padding(.horizontal, 8)
+                .padding(.top, 6)
+                .padding(.bottom, 24)
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 6)
-            .padding(.bottom, 24)
-            .readableWidth(1120)
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
         .background(RedGifsStyle.background.ignoresSafeArea())
-        .navigationTitle(listing.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(RedGifsStyle.background, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbar(.hidden, for: .navigationBar)
         .task(id: listing) {
             await store.configure(listing)
+        }
+    }
+
+    @ViewBuilder
+    private var headerBlock: some View {
+        if let creator = creatorItem {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle().fill(RedGifsStyle.red.opacity(0.2)).frame(width: 46, height: 46)
+                    Text(String(creator.name.prefix(1)).uppercased())
+                        .font(.system(size: 19, weight: .heavy, design: .rounded))
+                        .foregroundStyle(RedGifsStyle.red)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(creator.name)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text("RedGifs creator")
+                        .font(.system(size: 12))
+                        .foregroundStyle(RedGifsStyle.textMuted)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    theme.tapFeedback()
+                    let following = library.toggleFavoriteCreator(creator)
+                    if following { theme.successFeedback() }
+                } label: {
+                    Text(library.isFavoriteCreator(creator.id) ? "Following" : "Follow")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8)
+                        .background(library.isFavoriteCreator(creator.id) ? RedGifsStyle.card : RedGifsStyle.red, in: Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
+        } else if let subtitle = listing.subtitle, !subtitle.isEmpty {
+            Text(subtitle)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(RedGifsStyle.textMuted)
+                .padding(.horizontal, 4)
         }
     }
 
@@ -258,30 +353,26 @@ struct RedGifsListingView: View {
 
     private var orderBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: 18) {
                 ForEach(orderChoices) { option in
                     Button {
                         theme.tapFeedback()
                         Task { await store.setOrder(option) }
                     } label: {
-                        Text(orderTitle(option))
-                            .font(.system(size: 12, weight: store.order == option ? .bold : .semibold))
-                            .foregroundStyle(store.order == option ? .white : RedGifsStyle.textMuted)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(
-                                store.order == option ? RedGifsStyle.pink.opacity(0.22) : RedGifsStyle.card,
-                                in: Capsule(style: .continuous)
-                            )
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(store.order == option ? RedGifsStyle.pink : Color.clear, lineWidth: 1)
-                            )
+                        VStack(spacing: 5) {
+                            Text(orderTitle(option))
+                                .font(.system(size: 13, weight: store.order == option ? .bold : .medium))
+                                .foregroundStyle(store.order == option ? .white : RedGifsStyle.textMuted)
+                            Rectangle()
+                                .fill(store.order == option ? RedGifsStyle.red : Color.clear)
+                                .frame(height: 2)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.vertical, 2)
+            .padding(.horizontal, 4)
         }
     }
 
@@ -289,30 +380,14 @@ struct RedGifsListingView: View {
     private var content: some View {
         if store.items.isEmpty {
             if store.isLoading {
-                LoadingStateView(message: "Loading RedGifs…")
-                    .padding(.top, 24)
+                loadingView("Loading RedGIFs…")
             } else if let error = store.errorMessage {
-                StateMessageView(
-                    icon: "wifi.exclamationmark",
-                    title: "RedGifs did not load",
-                    message: error,
-                    actionTitle: "Try again",
-                    action: { Task { await store.reload() } },
-                    isError: true
-                )
-                .padding(.top, 12)
+                messageView(icon: "wifi.exclamationmark", title: "RedGifs did not load", message: error, retry: true)
             } else {
-                StateMessageView(
-                    icon: "flame.fill",
-                    title: "No GIFs here",
-                    message: "Try another sort or go back.",
-                    actionTitle: "Refresh",
-                    action: { Task { await store.reload() } }
-                )
-                .padding(.top, 12)
+                messageView(icon: "flame.fill", title: "No GIFs here", message: "Try another sort or go back.", retry: false)
             }
         } else {
-            LazyVGrid(columns: columns, spacing: 8) {
+            LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(store.items) { item in
                     NavigationLink(value: RedGifsRoute.detail(item)) {
                         RedGifsGridCard(item: item)
@@ -324,39 +399,81 @@ struct RedGifsListingView: View {
             if store.isLoadingMore {
                 HStack {
                     Spacer()
-                    ProgressView().tint(RedGifsStyle.pink)
+                    ProgressView().tint(RedGifsStyle.red)
                     Spacer()
                 }
-                .padding(.vertical, 12)
+                .padding(.vertical, 14)
             }
         }
     }
+
+    private func loadingView(_ message: String) -> some View {
+        VStack(spacing: 10) {
+            ProgressView().controlSize(.large).tint(.white)
+            Text(message)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(RedGifsStyle.textMuted)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 50)
+    }
+
+    private func messageView(icon: String, title: String, message: String, retry: Bool) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundStyle(RedGifsStyle.red)
+            Text(title)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white)
+            Text(message)
+                .font(.system(size: 13))
+                .foregroundStyle(RedGifsStyle.textMuted)
+                .multilineTextAlignment(.center)
+            if retry {
+                Button {
+                    Task { await store.reload() }
+                } label: {
+                    Text("Try again")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 9)
+                        .background(RedGifsStyle.red, in: Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 44)
+        .padding(.horizontal, 20)
+    }
 }
 
-/// RedGifs-style detail page: inline looping player, like, share, creator with Follow,
-/// stats, tags, description and related GIFs.
+/// RedGifs-style video detail page: black header with RG logo, full-width player with
+/// right-side views/likes/sound buttons, creator with Follow, title, tags and related GIFs.
 @MainActor
 struct RedGifsDetailView: View {
     let initialItem: MediaItem
 
     @EnvironmentObject private var theme: AppTheme
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var library = LibraryStore.shared
+    @StateObject private var playback = RedGifsPlayback()
     @State private var item: MediaItem
     @State private var related: [MediaItem] = []
     @State private var isLoadingRelated = false
-    @State private var isSaved = false
-    @State private var isFollowing = false
     @State private var didLoad = false
+    @State private var isMuted = true
 
-    private let columns = [GridItem(.adaptive(minimum: 148), spacing: 6)]
+    private let columns = [
+        GridItem(.flexible(), spacing: 6),
+        GridItem(.flexible(), spacing: 6)
+    ]
 
     init(item: MediaItem) {
         self.initialItem = item
         _item = State(initialValue: item)
-    }
-
-    private var detailAspect: CGFloat {
-        let raw = CGFloat(item.aspectRatio ?? 0.8)
-        return min(max(raw, 0.56), 1.6)
     }
 
     private var creatorName: String {
@@ -380,151 +497,234 @@ struct RedGifsDetailView: View {
         return text
     }
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                InlineVideoPlayer(item: item, loop: true)
-                    .frame(maxWidth: .infinity)
-                    .aspectRatio(detailAspect, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.8)
-                    )
-
-                actionsRow
-
-                Text(item.shortTitle)
-                    .font(theme.font(size: 17, weight: .bold))
-                    .foregroundStyle(.white)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if let creator = creatorItem {
-                    creatorRow(creator)
-                }
-
-                statsRow
-
-                if let tags = item.tags, !tags.isEmpty {
-                    tagsRow(tags)
-                }
-
-                if !descriptionText.isEmpty {
-                    Text(descriptionText)
-                        .font(theme.font(size: 13))
-                        .foregroundStyle(.white.opacity(0.78))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if isLoadingRelated {
-                    HStack {
-                        Spacer()
-                        ProgressView().tint(RedGifsStyle.pink)
-                        Spacer()
-                    }
-                    .padding(.top, 8)
-                } else if !related.isEmpty {
-                    Text("Related GIFs")
-                        .font(theme.font(size: 17, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.top, 4)
-                    LazyVGrid(columns: columns, spacing: 8) {
-                        ForEach(related) { relatedItem in
-                            NavigationLink(value: RedGifsRoute.detail(relatedItem)) {
-                                RedGifsGridCard(item: relatedItem)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 8)
-            .padding(.bottom, 26)
-            .readableWidth(900)
-        }
-        .scrollIndicators(.hidden)
-        .background(RedGifsStyle.background.ignoresSafeArea())
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(RedGifsStyle.background, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .task { await load() }
-        .onAppear { refreshState() }
+    private var isSaved: Bool {
+        library.isSaved(itemID: item.id, list: .favorites)
     }
 
-    private var actionsRow: some View {
-        HStack(spacing: 8) {
-            Button {
-                theme.tapFeedback()
-                isSaved = LibraryStore.shared.toggleSave(item, list: .favorites)
-                if isSaved { theme.successFeedback() }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: isSaved ? "heart.fill" : "heart")
-                        .font(.system(size: 13, weight: .bold))
-                    Text(isSaved ? "Liked" : "Like")
-                        .font(theme.font(size: 13, weight: .bold))
-                }
-                .foregroundStyle(isSaved ? .white : RedGifsStyle.pink)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(isSaved ? RedGifsStyle.pink : RedGifsStyle.card, in: Capsule(style: .continuous))
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(RedGifsStyle.pink.opacity(isSaved ? 0 : 0.7), lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-
-            if let url = URL(string: item.pageURL ?? "") {
-                Link(destination: url) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "safari.fill")
-                            .font(.system(size: 12, weight: .bold))
-                        Text("RedGifs")
-                            .font(theme.font(size: 13, weight: .bold))
+    var body: some View {
+        VStack(spacing: 0) {
+            detailHeader
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    playerPane
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let creator = creatorItem {
+                            creatorRow(creator)
+                        }
+                        Text(item.shortTitle)
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(.white)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !descriptionText.isEmpty {
+                            Text(descriptionText)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.white.opacity(0.8))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let tags = item.tags, !tags.isEmpty {
+                            tagsRow(tags)
+                        }
+                        linksRow
+                        relatedSection
                     }
-                    .foregroundStyle(.white)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(RedGifsStyle.card, in: Capsule(style: .continuous))
                 }
-                .buttonStyle(.plain)
-
-                ShareLink(item: url) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(RedGifsStyle.card, in: Circle())
-                }
-                .buttonStyle(.plain)
+                .padding(.bottom, 26)
             }
-            Spacer(minLength: 0)
+            .scrollIndicators(.hidden)
         }
+        .background(RedGifsStyle.background.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .task { await load() }
+        .task(id: item.id) {
+            await playback.load(item, muted: isMuted)
+        }
+        .onChange(of: isMuted) { _, newValue in
+            playback.setMuted(newValue)
+        }
+        .onDisappear {
+            playback.tearDown()
+        }
+    }
+
+    private var detailHeader: some View {
+        ZStack {
+            Text("RG")
+                .font(.system(size: 26, weight: .black, design: .rounded))
+                .kerning(-2)
+                .foregroundStyle(RedGifsStyle.red)
+                .accessibilityLabel("RedGifs")
+            HStack {
+                Button {
+                    theme.tapFeedback()
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 19, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 42, height: 42)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Back")
+                Spacer(minLength: 0)
+                if let url = URL(string: item.pageURL ?? "") {
+                    ShareLink(item: url) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 42, height: 42)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Share")
+                } else {
+                    Color.clear.frame(width: 42, height: 42)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 4)
+        .padding(.bottom, 4)
+        .background(RedGifsStyle.background.ignoresSafeArea(edges: .top))
+    }
+
+    private var playerPane: some View {
+        ZStack {
+            Color.black
+            if playback.isReady(for: item) {
+                PlayerSurface(player: playback.model.player, model: playback.model, allowsPiP: false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                RemoteImage(
+                    url: URL(string: item.thumbnailURL ?? ""),
+                    contentMode: .fit,
+                    headers: RedGifsStyle.imageHeaders
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if playback.isLoading(for: item) {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+            }
+            if playback.isReady(for: item) && !playback.model.isPlaying {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 44, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .shadow(color: .black.opacity(0.5), radius: 8)
+                    .allowsHitTesting(false)
+            }
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard playback.isReady(for: item) else { return }
+                    theme.tapFeedback()
+                    playback.togglePlay()
+                }
+            if let message = playback.errorMessage {
+                VStack(spacing: 8) {
+                    Text("Could not load this video")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                    Text(message)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                    Button {
+                        Task { await playback.load(item, muted: isMuted, force: true) }
+                    } label: {
+                        Text("Retry")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 7)
+                            .background(RedGifsStyle.red, in: Capsule(style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(14)
+                .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(.horizontal, 34)
+            }
+            VStack(spacing: 20) {
+                Spacer(minLength: 0)
+                overlayStat(icon: "eye", text: RedGifsFormat.count(item.views ?? 0))
+                Button {
+                    theme.tapFeedback()
+                    let saved = library.toggleSave(item, list: .favorites)
+                    if saved { theme.successFeedback() }
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: isSaved ? "heart.fill" : "heart")
+                            .font(.system(size: 27, weight: .semibold))
+                            .foregroundStyle(isSaved ? RedGifsStyle.red : .white)
+                        Text(RedGifsFormat.count(item.popularity ?? 0))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .shadow(color: .black.opacity(0.6), radius: 4)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isSaved ? "Unlike" : "Like")
+                Button {
+                    theme.tapFeedback()
+                    isMuted.toggle()
+                } label: {
+                    Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.6), radius: 4)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isMuted ? "Unmute" : "Mute")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            .padding(.trailing, 12)
+            .padding(.bottom, 14)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 460)
+        .background(Color.black)
+        .clipped()
+    }
+
+    private func overlayStat(icon: String, text: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(.white)
+            Text(text)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+        .shadow(color: .black.opacity(0.6), radius: 4)
     }
 
     private func creatorRow(_ creator: CreatorItem) -> some View {
         HStack(spacing: 10) {
             NavigationLink(value: RedGifsRoute.listing(
-                RedGifsListing(title: creator.name, subtitle: "RedGifs creator", kind: .creator(creator.name))
+                RedGifsListing(title: creator.name, subtitle: nil, kind: .creator(creator.name))
             )) {
-                HStack(spacing: 8) {
+                HStack(spacing: 9) {
                     ZStack {
                         Circle()
-                            .fill(RedGifsStyle.pink.opacity(0.2))
-                            .frame(width: 38, height: 38)
+                            .fill(RedGifsStyle.red.opacity(0.2))
+                            .frame(width: 40, height: 40)
                         Text(String(creator.name.prefix(1)).uppercased())
-                            .font(.system(size: 16, weight: .heavy, design: .rounded))
-                            .foregroundStyle(RedGifsStyle.pink)
+                            .font(.system(size: 17, weight: .heavy, design: .rounded))
+                            .foregroundStyle(RedGifsStyle.red)
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         Text(creator.name)
-                            .font(theme.font(size: 14, weight: .bold))
+                            .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(.white)
-                        Text("View creator")
-                            .font(theme.font(size: 11))
+                            .lineLimit(1)
+                        Text("RedGifs creator")
+                            .font(.system(size: 11))
                             .foregroundStyle(RedGifsStyle.textMuted)
                     }
                 }
@@ -534,49 +734,24 @@ struct RedGifsDetailView: View {
             Spacer(minLength: 0)
             Button {
                 theme.tapFeedback()
-                isFollowing = LibraryStore.shared.toggleFavoriteCreator(creator)
-                if isFollowing { theme.successFeedback() }
+                let following = library.toggleFavoriteCreator(creator)
+                if following { theme.successFeedback() }
             } label: {
-                Text(isFollowing ? "Following" : "Follow")
-                    .font(theme.font(size: 12, weight: .bold))
-                    .foregroundStyle(isFollowing ? .white : theme.palette.onAccent)
+                Text(library.isFavoriteCreator(creator.id) ? "Following" : "Follow")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 13)
                     .padding(.vertical, 8)
-                    .background(isFollowing ? RedGifsStyle.background : RedGifsStyle.pink, in: Capsule(style: .continuous))
+                    .background(library.isFavoriteCreator(creator.id) ? RedGifsStyle.card : RedGifsStyle.red, in: Capsule(style: .continuous))
                     .overlay(
                         Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(isFollowing ? 0.14 : 0), lineWidth: 0.8)
+                            .strokeBorder(Color.white.opacity(library.isFavoriteCreator(creator.id) ? 0.18 : 0), lineWidth: 0.8)
                     )
             }
             .buttonStyle(.plain)
         }
         .padding(10)
         .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    private var statsRow: some View {
-        HStack(spacing: 14) {
-            if let likes = item.popularity {
-                statLabel(icon: "heart.fill", text: RedGifsFormat.count(likes) + " likes")
-            }
-            if let views = item.views, views > 0 {
-                statLabel(icon: "eye.fill", text: RedGifsFormat.count(views) + " views")
-            }
-            if let duration = item.durationSeconds, duration > 0 {
-                statLabel(icon: "clock.fill", text: PostText.durationString(duration))
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func statLabel(icon: String, text: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
-            Text(text)
-                .font(theme.font(size: 12, weight: .semibold))
-        }
-        .foregroundStyle(RedGifsStyle.textMuted)
     }
 
     private func tagsRow(_ tags: [String]) -> some View {
@@ -588,14 +763,10 @@ struct RedGifsDetailView: View {
                     )) {
                         Text("#" + tag)
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.9))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(RedGifsStyle.card, in: Capsule(style: .continuous))
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.7)
-                            )
+                            .foregroundStyle(.white.opacity(0.92))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -604,22 +775,59 @@ struct RedGifsDetailView: View {
         }
     }
 
-    private func refreshState() {
-        isSaved = LibraryStore.shared.isSaved(itemID: item.id, list: .favorites)
-        if let creator = creatorItem {
-            isFollowing = LibraryStore.shared.isFavoriteCreator(creator.id)
+    private var linksRow: some View {
+        HStack(spacing: 8) {
+            if let url = URL(string: item.pageURL ?? "") {
+                Link(destination: url) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "safari")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Open on RedGifs")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder
+    private var relatedSection: some View {
+        if isLoadingRelated && related.isEmpty {
+            HStack {
+                Spacer()
+                ProgressView().tint(RedGifsStyle.red)
+                Spacer()
+            }
+            .padding(.top, 8)
+        } else if !related.isEmpty {
+            Text("Related GIFs")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(.top, 2)
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(related) { relatedItem in
+                    NavigationLink(value: RedGifsRoute.detail(relatedItem)) {
+                        RedGifsGridCard(item: relatedItem)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
     }
 
     private func load() async {
         guard !didLoad else { return }
         didLoad = true
-        refreshState()
         if let gifID = RedGifsSource.gifID(from: item),
            let gif = try? await RedGifsService.shared.gif(id: gifID),
            let fresh = RedGifsSource.item(from: gif) {
             item = fresh
-            refreshState()
         }
         let tag = (item.tags ?? []).first
         let query = tag ?? item.creator ?? ""
@@ -633,9 +841,13 @@ struct RedGifsDetailView: View {
             result = try? await RedGifsService.shared.search(query: query, order: .topWeek, page: 1)
         }
         guard let result = result else { return }
-        let mapped = result.gifs
-            .compactMap { RedGifsSource.item(from: $0) }
-            .filter { $0.kind == .video && $0.id != item.id }
+        var mapped: [MediaItem] = []
+        for gif in result.gifs {
+            guard let relatedItem = RedGifsSource.item(from: gif) else { continue }
+            if relatedItem.kind == .video, relatedItem.id != item.id {
+                mapped.append(relatedItem)
+            }
+        }
         related = Array(mapped.prefix(12))
     }
 }
