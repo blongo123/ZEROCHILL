@@ -161,31 +161,58 @@ final class CreatorPostsStore: ObservableObject {
         await fetch(request: currentRequest)
     }
 
-    /// Reloads when the user turns sources on or off.
+    /// Reacts when the user turns sources on or off. Posts already loaded for
+    /// the remaining sources stay on screen; a source that is turned off is
+    /// removed at once and its loaded posts are kept, so turning it back on
+    /// needs no new download.
     func sourcesDidChange() async {
-        let rebuilt = buildStates()
-        guard rebuilt.map({ $0.adapter.id }) != states.map({ $0.adapter.id }) else { return }
+        let visible = registry.enabledAdapters
+        let visibleByID = Dictionary(visible.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var next: [SourceState] = states.filter { visibleByID[$0.adapter.id] != nil }
+        for variant in creator.sourceVariants {
+            guard let adapter = visibleByID[variant.sourceID] else { continue }
+            if !next.contains(where: { $0.adapter.id == adapter.id }) {
+                next.append(SourceState(adapter: adapter, creator: variant))
+            }
+        }
         generation += 1
-        cancelFills()
-        states = rebuilt
-        hasLoaded = false
-        didResolveSources = false
-        didFetchTagOptions = false
-        pools = [:]
-        posts = []
-        matchedPosts = []
-        total = nil
-        totalPages = 1
-        hasMore = false
-        page = 1
-        await fetch(request: currentRequest)
+        states = next
+        if states.isEmpty {
+            posts = []
+            matchedPosts = []
+            total = nil
+            totalPages = 1
+            hasMore = false
+            tagCounts = [:]
+            tagNames = optionTagNames
+            seenPostIDs = []
+            seenPostCount = 0
+            seenVideoCount = 0
+            seenImageCount = 0
+            errorMessage = statesErrorMessage()
+            hasLoaded = true
+            isLoading = false
+            return
+        }
+        rebuildStats()
+        recompute(page: page)
+        errorMessage = nil
+        // A source turned back on may not be in this creator's resolved list
+        // yet: look it up again, using the cached pool when one exists.
+        let hasUncovered = visible.contains { adapter in
+            adapter.capabilities.creatorSearch && adapter.capabilities.galleries
+                && !states.contains(where: { $0.adapter.id == adapter.id })
+        }
+        if hasUncovered || !missingPoolStates(for: currentRequest).isEmpty {
+            didResolveSources = false
+            await fetch(request: currentRequest)
+        } else {
+            hasLoaded = true
+            isLoading = false
+        }
     }
 
     // MARK: - Loading
-
-    private func buildStates() -> [SourceState] {
-        CreatorPostsStore.buildStates(creator: creator, registry: registry)
-    }
 
     private static func buildStates(creator: CreatorItem, registry: SourceRegistry) -> [SourceState] {
         var built: [SourceState] = []

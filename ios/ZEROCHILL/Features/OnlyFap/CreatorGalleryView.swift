@@ -43,6 +43,7 @@ struct CreatorGalleryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 header
+                sourceFilterBar
                 tabBar
                 if tab == .posts {
                     searchAndFilterBar
@@ -201,6 +202,54 @@ struct CreatorGalleryView: View {
     private var imageStat: String {
         if showsAllSources, let explicit = creator.imageCount { return explicit.formatted() }
         return store.seenImageCount.formatted()
+    }
+
+    // MARK: - Sources
+
+    /// One tap turns a source off or back on. The choice is saved and applies
+    /// to every source list, so turning Pawchive off shows only the posts from
+    /// OnlyHaven, LeakGallery and CoomerFans here and in the other tabs.
+    private var sourceFilterBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Sources · tap to turn off or on everywhere")
+                .font(theme.font(size: 11, weight: .semibold))
+                .foregroundStyle(theme.palette.textMuted)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(AppSettings.sourceChoices) { choice in
+                        let isOn = settings.isSourceEnabled(choice.id)
+                        let name = SourceRegistry.shared.adapter(id: choice.id)?.displayName ?? choice.title
+                        Button {
+                            theme.tapFeedback()
+                            settings.setSource(choice.id, enabled: !isOn)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 12, weight: .bold))
+                                Text(name)
+                                    .font(theme.font(size: 12, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(isOn ? theme.palette.accent : theme.palette.textMuted)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(isOn ? theme.palette.accent.opacity(0.14) : (theme.glassEnabled ? Color.white.opacity(0.06) : theme.palette.raised))
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(isOn ? theme.palette.accent.opacity(0.45) : Color.white.opacity(0.08), lineWidth: 0.8)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isOn ? "Turn \(name) off" : "Turn \(name) on")
+                        .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : [.isButton])
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+        }
     }
 
     // MARK: - Tabs

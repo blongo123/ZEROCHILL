@@ -132,7 +132,8 @@ archive in Xcode with your team and install over the cable. The profile lasts on
   (the same switches are in More → Settings → Sources). The choice is saved in UserDefaults
   and also hides turned-off sources from Spotlight, feeds and creator pages.
 - **Creator pages (pawchive.pw / cum.st style)**: profile header with avatar, sources and stats
-  (posts, videos, images, tags), Posts | Tags tabs, Search posts field, filter icon that opens
+  (posts, videos, images, tags), a row of source chips (OnlyHaven, Pawchive, LeakGallery,
+  CoomerFans; tap one to turn it off or back on everywhere), Posts | Tags tabs, Search posts field, filter icon that opens
   the Sort by + Filters sheet (Type: All / Photos / Videos / Audio / Text / Non-text; video
   length range slider 0s–2h+ with Min/Max Any; Exact match; tag choice), Reset / Show, grid or
   list layout, "Showing X–Y of Z" line and a numbered pager (`‹ 1 2 3 … N › »`). When a creator
