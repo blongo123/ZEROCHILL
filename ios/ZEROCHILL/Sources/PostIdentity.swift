@@ -41,8 +41,8 @@ enum PostIdentity {
                     break
                 }
             }
-            let durationKey = durationKey(post)
-            if match == nil, let key = durationKey, let list = indexesByDuration[key] {
+            let postDurationKey = durationKey(post)
+            if match == nil, let key = postDurationKey, let list = indexesByDuration[key] {
                 for candidate in list where hasSameDurationAndDate(kept[candidate], post) {
                     match = candidate
                     break
@@ -63,7 +63,7 @@ enum PostIdentity {
                 if let groupKey = groupKey {
                     indexesByText[groupKey, default: []].append(index)
                 }
-                if let key = durationKey { indexesByDuration[key, default: []].append(index) }
+                if let key = postDurationKey { indexesByDuration[key, default: []].append(index) }
             }
         }
         return kept
