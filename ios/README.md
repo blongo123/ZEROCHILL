@@ -68,10 +68,14 @@ Free Apple ID (AltStore / SideStore / BariStore):
 2. Put `ZEROCHILL.ipa` on the iPhone or iPad (AirDrop, Files or iCloud Drive), or serve it from AltServer.
 3. In AltStore: My Apps → + → choose `ZEROCHILL.ipa`. In SideStore: Browse/My Apps → +.
    In BariStore: Add IPA → From Files → choose `ZEROCHILL.ipa`.
-4. In BariStore's Add IPA → From a link, paste the direct IPA link
+4. In BariStore's Add IPA → From a link, paste the direct IPA link. Each build release uses
+   its own file name, for example
+   `https://github.com/blongo123/ZEROCHILL/releases/download/ios-build-<build>/ZEROCHILL-ios-<build>.ipa`
+   (shown in that build's release notes), or the rolling link
    `https://github.com/blongo123/ZEROCHILL/releases/download/ios-latest/ZEROCHILL.ipa`.
    Do not paste the GitHub release page link: that is a web page, not the IPA, and BariStore
-   reports "This file is not an IPA."
+   reports "This file is not an IPA." If you use Add IPA → Choose a file, delete older
+   `ZEROCHILL.ipa` downloads first so the old file is not picked again.
 5. With a free Apple ID the app must be refreshed every 7 days, you can keep at most 3 sideloaded
    apps, and the free provisioning profile needs a unique bundle ID if a conflict is reported.
 6. The first launch needs internet for the first package-free start only if you sideload from a
