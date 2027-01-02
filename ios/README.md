@@ -63,6 +63,23 @@ To check an existing file: `python3 ios/scripts/package_ipa.py verify ZEROCHILL.
 The check fails if the folder entries are missing or the app is incomplete.
 The script prints the file size and SHA-256 checksum at the end. Keep `ios/build/` out of git.
 
+Check a published release link before sharing it:
+
+```bash
+python3 ios/scripts/verify_release.py verify-url <direct-ipa-url> --sha256 <built-sha256>
+python3 ios/scripts/verify_release.py link <direct-ipa-url>
+```
+
+`verify-url` downloads the public address (following GitHub's redirect), rejects an HTML
+page, a partial download or non-zip bytes, runs the same archive checks as
+`package_ipa.py`, compares the SHA-256 with the built file, and prints a BariStore link.
+CI runs it for the new build and for `ios-latest` after publishing.
+
+BariStore links must use **unpadded Base64url**. BariStore's link parser rejects a
+trailing `=` with "This link's Base64 is broken." Always make the link with
+`verify_release.py link`, never with plain `base64.b64encode` (which adds padding).
+The release notes show the checked link and the SHA-256 of the attached file.
+
 ## Sideload
 
 Free Apple ID (AltStore / SideStore / BariStore):
@@ -78,8 +95,11 @@ Free Apple ID (AltStore / SideStore / BariStore):
    (shown in that build's release notes), or the rolling link
    `https://github.com/blongo123/ZEROCHILL/releases/download/ios-latest/ZEROCHILL.ipa`.
    Do not paste the GitHub release page link: that is a web page, not the IPA, and BariStore
-   reports "This file is not an IPA." If you use Add IPA → Choose a file, delete older
-   `ZEROCHILL.ipa` downloads first so the old file is not picked again.
+   reports "This file is not an IPA." That error only means BariStore received bytes that are
+   not a zip (a web page, another file or a broken download); it does not mean the published
+   IPA is bad. Use the direct link or the checked BariStore tap link from the release notes.
+   If you use Add IPA → Choose a file, delete older `ZEROCHILL.ipa` downloads first so the
+   old file is not picked again, and check that the file size and SHA-256 match the release.
 5. With a free Apple ID the app must be refreshed every 7 days, you can keep at most 3 sideloaded
    apps, and the free provisioning profile needs a unique bundle ID if a conflict is reported.
 6. The first launch needs internet for the first package-free start only if you sideload from a
@@ -260,6 +280,7 @@ ios/
     build-unsigned-ipa.sh         macOS: unsigned IPA builder
     swift_sanity.py               bracket / duplicate type check (used during authoring)
     check_source_config.py        checks SourceConfig model against the bundled JSON
+    verify_release.py             checks a published IPA link and prints a BariStore link
     make_icon.py                  regenerates AppIcon-1024.png
 ```
 

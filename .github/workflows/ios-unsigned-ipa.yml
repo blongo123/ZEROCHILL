@@ -54,7 +54,11 @@ jobs:
           TAG="ios-build-$BUILD_NUMBER"
           # Each build has its own IPA file name, so a download never reuses an old file name.
           ASSET="ZEROCHILL-ios-$BUILD_NUMBER.ipa"
-          NOTES="Unsigned iOS build, 18+ only. Install with AltStore, SideStore, BariStore or Sideloadly."$'\n\n'"Build: $BUILD_NUMBER, made $STAMP from commit ${{ github.sha }}."$'\n'"Direct IPA link for this build (paste this into BariStore's Add IPA from a link, not the release page link):"$'\n'"${{ github.server_url }}/${{ github.repository }}/releases/download/$TAG/$ASSET"$'\n'"Always-latest link (file name ZEROCHILL.ipa):"$'\n'"${{ github.server_url }}/${{ github.repository }}/releases/download/ios-latest/ZEROCHILL.ipa"$'\n'"The IPA file is attached below."
+          IPA_URL="${{ github.server_url }}/${{ github.repository }}/releases/download/$TAG/$ASSET"
+          SHA="$(shasum -a 256 ios/build/ZEROCHILL.ipa | awk '{print $1}')"
+          # BariStore rejects a BariStore link whose Base64 has a trailing "=".
+          BARISTORE_LINK="$(python3 ios/scripts/verify_release.py link "$IPA_URL")"
+          NOTES="Unsigned iOS build, 18+ only. Install with AltStore, SideStore, BariStore or Sideloadly."$'\n\n'"Build: $BUILD_NUMBER, made $STAMP from commit ${{ github.sha }}."$'\n'"Size: $(wc -c < ios/build/ZEROCHILL.ipa | tr -d ' ') bytes. SHA-256: $SHA"$'\n'"Direct IPA link for this build (paste this into BariStore's Add IPA from a link, not the release page link):"$'\n'"$IPA_URL"$'\n'"BariStore tap link for this build (checked BariStore link, no Base64 padding):"$'\n'"$BARISTORE_LINK"$'\n'"Always-latest link (file name ZEROCHILL.ipa):"$'\n'"${{ github.server_url }}/${{ github.repository }}/releases/download/ios-latest/ZEROCHILL.ipa"$'\n'"The IPA file is attached below."
           # One new release per build, so every new IPA is easy to find.
           # Copy to the unique name so the asset name and the download link match.
           cp ios/build/ZEROCHILL.ipa "ios/build/$ASSET"
@@ -67,3 +71,15 @@ jobs:
             gh release edit ios-latest --title "ZEROCHILL iOS (unsigned IPA) - latest" --notes "$NOTES" --latest=false
           fi
           gh release upload ios-latest ios/build/ZEROCHILL.ipa#ZEROCHILL.ipa --clobber
+
+      - name: Verify published IPA and BariStore link
+        run: |
+          BUILD_NUMBER="$(cat ios/build/build-number.txt)"
+          SHA="$(shasum -a 256 ios/build/ZEROCHILL.ipa | awk '{print $1}')"
+          REPO="${GITHUB_REPOSITORY}"
+          python3 ios/scripts/verify_release.py verify-url \
+            "https://github.com/$REPO/releases/download/ios-build-$BUILD_NUMBER/ZEROCHILL-ios-$BUILD_NUMBER.ipa" \
+            --sha256 "$SHA"
+          python3 ios/scripts/verify_release.py verify-url \
+            "https://github.com/$REPO/releases/download/ios-latest/ZEROCHILL.ipa" \
+            --sha256 "$SHA"
