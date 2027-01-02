@@ -28,6 +28,20 @@ struct SourceAccountPanel: View {
         return "Signed in to " + displayName
     }
 
+    private var accountNote: String {
+        if SourceAccountStore.keepsAccountDataInTab(sourceID) {
+            let place = sourceID == "redgifs" ? "Feed tab" : "R34V tab"
+            if signedIn {
+                return "ZEROCHILL keeps your \(displayName) favourites, likes and followed creators inside the \(place). They do not go into your ZEROCHILL Library."
+            }
+            return "Log in to \(displayName) to sync your favourites, likes and followed creators inside the \(place)."
+        }
+        if signedIn {
+            return "ZEROCHILL imports your favourites, likes and followed creators from \(displayName) into your ZEROCHILL Library."
+        }
+        return "Log in to \(displayName) to import your favourites, likes and followed creators into your ZEROCHILL Library."
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -102,9 +116,7 @@ struct SourceAccountPanel: View {
                             Spacer(minLength: 0)
                         }
                     }
-                    Text(signedIn
-                         ? "ZEROCHILL imports your favourites, likes and followed creators from \(displayName). Your \(displayName) pages in the app use this account."
-                         : "Log in to \(displayName) to import your favourites, likes and followed creators.")
+                    Text(accountNote)
                         .font(.system(size: 13))
                         .foregroundStyle(mutedColor)
                         .fixedSize(horizontal: false, vertical: true)

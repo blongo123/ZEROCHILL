@@ -154,15 +154,15 @@ struct RedGifsGridCard: View {
     }
 }
 
-/// Creator search row with a Follow button backed by ZEROCHILL favorite creators.
+/// Creator search row with a Follow button kept inside the Feed tab.
 struct RedGifsCreatorRow: View {
     let user: RedGifsUser
 
     @EnvironmentObject private var theme: AppTheme
-    @ObservedObject private var library = LibraryStore.shared
+    @ObservedObject private var accounts = SourceAccountStore.shared
 
     private var creator: CreatorItem { user.creator }
-    private var isFollowing: Bool { library.isFavoriteCreator(creator.id) }
+    private var isFollowing: Bool { accounts.isCreatorFollowed(creator) }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -192,7 +192,7 @@ struct RedGifsCreatorRow: View {
 
             Button {
                 theme.tapFeedback()
-                let following = library.toggleFavoriteCreator(creator)
+                let following = accounts.toggleCreatorFollowed(creator)
                 if following { theme.successFeedback() }
             } label: {
                 Text(isFollowing ? "Following" : "Follow")
@@ -249,7 +249,7 @@ struct RedGifsListingView: View {
     let listing: RedGifsListing
 
     @EnvironmentObject private var theme: AppTheme
-    @ObservedObject private var library = LibraryStore.shared
+    @ObservedObject private var accounts = SourceAccountStore.shared
     @StateObject private var store = RedGifsListingStore()
 
     private let columns = [
@@ -314,15 +314,15 @@ struct RedGifsListingView: View {
                 Spacer(minLength: 0)
                 Button {
                     theme.tapFeedback()
-                    let following = library.toggleFavoriteCreator(creator)
+                    let following = accounts.toggleCreatorFollowed(creator)
                     if following { theme.successFeedback() }
                 } label: {
-                    Text(library.isFavoriteCreator(creator.id) ? "Following" : "Follow")
+                    Text(accounts.isCreatorFollowed(creator) ? "Following" : "Follow")
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 13)
                         .padding(.vertical, 8)
-                        .background(library.isFavoriteCreator(creator.id) ? RedGifsStyle.card : RedGifsStyle.red, in: Capsule(style: .continuous))
+                        .background(accounts.isCreatorFollowed(creator) ? RedGifsStyle.card : RedGifsStyle.red, in: Capsule(style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
@@ -458,7 +458,7 @@ struct RedGifsDetailView: View {
 
     @EnvironmentObject private var theme: AppTheme
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var library = LibraryStore.shared
+    @ObservedObject private var accounts = SourceAccountStore.shared
     @StateObject private var playback = RedGifsPlayback()
     @State private var item: MediaItem
     @State private var related: [MediaItem] = []
@@ -498,7 +498,7 @@ struct RedGifsDetailView: View {
     }
 
     private var isSaved: Bool {
-        library.isSaved(itemID: item.id, list: .favorites)
+        accounts.isItemSaved(item.id, sourceID: "redgifs")
     }
 
     var body: some View {
@@ -520,6 +520,7 @@ struct RedGifsDetailView: View {
                                 .font(.system(size: 13))
                                 .foregroundStyle(.white.opacity(0.8))
                                 .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
                         }
                         if let tags = item.tags, !tags.isEmpty {
                             tagsRow(tags)
@@ -653,7 +654,7 @@ struct RedGifsDetailView: View {
                 overlayStat(icon: "eye", text: RedGifsFormat.count(item.views ?? 0))
                 Button {
                     theme.tapFeedback()
-                    let saved = library.toggleSave(item, list: .favorites)
+                    let saved = accounts.toggleItemSaved(item)
                     if saved { theme.successFeedback() }
                 } label: {
                     VStack(spacing: 4) {
@@ -734,18 +735,18 @@ struct RedGifsDetailView: View {
             Spacer(minLength: 0)
             Button {
                 theme.tapFeedback()
-                let following = library.toggleFavoriteCreator(creator)
+                let following = accounts.toggleCreatorFollowed(creator)
                 if following { theme.successFeedback() }
             } label: {
-                Text(library.isFavoriteCreator(creator.id) ? "Following" : "Follow")
+                Text(accounts.isCreatorFollowed(creator) ? "Following" : "Follow")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 13)
                     .padding(.vertical, 8)
-                    .background(library.isFavoriteCreator(creator.id) ? RedGifsStyle.card : RedGifsStyle.red, in: Capsule(style: .continuous))
+                    .background(accounts.isCreatorFollowed(creator) ? RedGifsStyle.card : RedGifsStyle.red, in: Capsule(style: .continuous))
                     .overlay(
                         Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(library.isFavoriteCreator(creator.id) ? 0.18 : 0), lineWidth: 0.8)
+                            .strokeBorder(Color.white.opacity(accounts.isCreatorFollowed(creator) ? 0.18 : 0), lineWidth: 0.8)
                     )
             }
             .buttonStyle(.plain)
@@ -849,5 +850,390 @@ struct RedGifsDetailView: View {
             }
         }
         related = Array(mapped.prefix(12))
+    }
+}
+
+/// RedGifs Likes page inside the Feed tab. Shows liked videos from the
+/// signed-in RedGifs account. Data stays inside Feed and never goes into Library.
+@MainActor
+struct RedGifsLikesView: View {
+    @EnvironmentObject private var theme: AppTheme
+    @ObservedObject private var accounts = SourceAccountStore.shared
+    @State private var loginSource: SourceLoginDescriptor?
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 6),
+        GridItem(.flexible(), spacing: 6)
+    ]
+
+    private var signedIn: Bool { accounts.isSignedIn("redgifs") }
+    private var syncing: Bool { accounts.isSyncing("redgifs") }
+    private var items: [MediaItem] { accounts.items(for: "redgifs") }
+    private var username: String { accounts.profile("redgifs")?.username ?? "" }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            RedGifsSubHeader(title: "Likes", showsSearch: false)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if signedIn {
+                        header
+                        if items.isEmpty {
+                            if syncing {
+                                stateView(icon: "arrow.clockwise", title: "Syncing likes…", message: "Loading your liked videos from RedGifs.")
+                            } else {
+                                stateView(icon: "heart", title: "No likes yet", message: "Tap the heart on a Feed video to like it. Tap Sync to load your likes from RedGifs.")
+                            }
+                        } else {
+                            LazyVGrid(columns: columns, spacing: 10) {
+                                ForEach(items) { item in
+                                    NavigationLink(value: RedGifsRoute.detail(item)) {
+                                        RedGifsGridCard(item: item)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    } else {
+                        signedOut
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 6)
+                .padding(.bottom, 24)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .background(RedGifsStyle.background.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(item: $loginSource, onDismiss: {
+            Task { await accounts.sync("redgifs") }
+        }) { source in
+            SourceLoginView(descriptor: source, onSignedIn: {
+                loginSource = nil
+            })
+            .environmentObject(theme)
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Likes")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(.white)
+                if !items.isEmpty {
+                    Text("(" + RedGifsFormat.count(items.count) + ")")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(RedGifsStyle.textMuted)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    theme.tapFeedback()
+                    Task { await accounts.sync("redgifs") }
+                } label: {
+                    HStack(spacing: 5) {
+                        if syncing {
+                            ProgressView().controlSize(.small).tint(.white)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .bold))
+                        }
+                        Text(syncing ? "Syncing…" : "Sync")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background(RedGifsStyle.card, in: Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(syncing)
+            }
+            Text(username.isEmpty ? "Videos you liked on RedGifs." : "Videos " + username + " liked on RedGifs.")
+                .font(.system(size: 12))
+                .foregroundStyle(RedGifsStyle.textMuted)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private var signedOut: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(RedGifsStyle.red)
+                Text("Log in to see your likes")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+            Text("Log in to RedGifs to see your likes inside the Feed tab. Likes stay in Feed and do not go into your ZEROCHILL Library.")
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.82))
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                theme.tapFeedback()
+                loginSource = SourceAccountStore.shared.descriptor("redgifs")
+            } label: {
+                Text("Log In")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(RedGifsStyle.red, in: Capsule(style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func stateView(icon: String, title: String, message: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundStyle(RedGifsStyle.red)
+            Text(title)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white)
+            Text(message)
+                .font(.system(size: 13))
+                .foregroundStyle(RedGifsStyle.textMuted)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if !syncing {
+                Button {
+                    theme.tapFeedback()
+                    if signedIn {
+                        Task { await accounts.sync("redgifs") }
+                    } else {
+                        loginSource = SourceAccountStore.shared.descriptor("redgifs")
+                    }
+                } label: {
+                    Text(signedIn ? "Sync now" : "Log In")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 9)
+                        .background(RedGifsStyle.red, in: Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 44)
+        .padding(.horizontal, 20)
+    }
+}
+
+/// RedGifs Following page inside the Feed tab. Shows creators followed by the
+/// signed-in RedGifs account. Data stays inside Feed and never goes into Library.
+@MainActor
+struct RedGifsFollowingView: View {
+    @EnvironmentObject private var theme: AppTheme
+    @ObservedObject private var accounts = SourceAccountStore.shared
+    @State private var loginSource: SourceLoginDescriptor?
+
+    private var signedIn: Bool { accounts.isSignedIn("redgifs") }
+    private var syncing: Bool { accounts.isSyncing("redgifs") }
+    private var creators: [CreatorItem] { accounts.creators(for: "redgifs") }
+    private var username: String { accounts.profile("redgifs")?.username ?? "" }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            RedGifsSubHeader(title: "Following", showsSearch: false)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if signedIn {
+                        header
+                        if creators.isEmpty {
+                            if syncing {
+                                stateView(icon: "arrow.clockwise", title: "Syncing following…", message: "Loading creators you follow from RedGifs.")
+                            } else {
+                                stateView(icon: "person.2", title: "No followed creators yet", message: "Follow creators on RedGifs, then tap Sync to see them here.")
+                            }
+                        } else {
+                            ForEach(creators) { creator in
+                                row(creator)
+                            }
+                        }
+                    } else {
+                        signedOut
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 6)
+                .padding(.bottom, 24)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .background(RedGifsStyle.background.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(item: $loginSource, onDismiss: {
+            Task { await accounts.sync("redgifs") }
+        }) { source in
+            SourceLoginView(descriptor: source, onSignedIn: {
+                loginSource = nil
+            })
+            .environmentObject(theme)
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Following")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(.white)
+                if !creators.isEmpty {
+                    Text("(" + RedGifsFormat.count(creators.count) + ")")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(RedGifsStyle.textMuted)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    theme.tapFeedback()
+                    Task { await accounts.sync("redgifs") }
+                } label: {
+                    HStack(spacing: 5) {
+                        if syncing {
+                            ProgressView().controlSize(.small).tint(.white)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .bold))
+                        }
+                        Text(syncing ? "Syncing…" : "Sync")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background(RedGifsStyle.card, in: Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(syncing)
+            }
+            Text(username.isEmpty ? "Creators you follow on RedGifs." : "Creators " + username + " follows on RedGifs.")
+                .font(.system(size: 12))
+                .foregroundStyle(RedGifsStyle.textMuted)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private var signedOut: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "person.2.fill")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(RedGifsStyle.red)
+                Text("Log in to see creators you follow")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+            Text("Log in to RedGifs to see the creators you follow inside the Feed tab. They do not go into your ZEROCHILL Library.")
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.82))
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                theme.tapFeedback()
+                loginSource = SourceAccountStore.shared.descriptor("redgifs")
+            } label: {
+                Text("Log In")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(RedGifsStyle.red, in: Capsule(style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func row(_ creator: CreatorItem) -> some View {
+        HStack(spacing: 10) {
+            NavigationLink(value: RedGifsRoute.listing(
+                RedGifsListing(title: creator.name, subtitle: nil, kind: .creator(creator.handle ?? creator.name))
+            )) {
+                HStack(spacing: 10) {
+                    RemoteImage(url: URL(string: creator.avatarURL ?? ""), headers: RedGifsStyle.imageHeaders)
+                        .frame(width: 46, height: 46)
+                        .clipShape(Circle())
+                        .background(RedGifsStyle.card)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(creator.name)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(creator.handle.map { "@" + $0 } ?? "RedGifs creator")
+                            .font(.system(size: 12))
+                            .foregroundStyle(RedGifsStyle.textMuted)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button {
+                theme.tapFeedback()
+                let following = accounts.toggleCreatorFollowed(creator)
+                if following { theme.successFeedback() }
+            } label: {
+                Text(accounts.isCreatorFollowed(creator) ? "Following" : "Follow")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 8)
+                    .background(accounts.isCreatorFollowed(creator) ? RedGifsStyle.background : RedGifsStyle.red, in: Capsule(style: .continuous))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(Color.white.opacity(accounts.isCreatorFollowed(creator) ? 0.18 : 0), lineWidth: 0.8)
+                    )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(10)
+        .background(RedGifsStyle.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func stateView(icon: String, title: String, message: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundStyle(RedGifsStyle.red)
+            Text(title)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white)
+            Text(message)
+                .font(.system(size: 13))
+                .foregroundStyle(RedGifsStyle.textMuted)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if !syncing {
+                Button {
+                    theme.tapFeedback()
+                    if signedIn {
+                        Task { await accounts.sync("redgifs") }
+                    } else {
+                        loginSource = SourceAccountStore.shared.descriptor("redgifs")
+                    }
+                } label: {
+                    Text(signedIn ? "Sync now" : "Log In")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 9)
+                        .background(RedGifsStyle.red, in: Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 44)
+        .padding(.horizontal, 20)
     }
 }

@@ -959,7 +959,6 @@ struct Rule34VideoDetailView: View {
 
     @EnvironmentObject private var theme: AppTheme
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var library = LibraryStore.shared
     @ObservedObject private var accounts = SourceAccountStore.shared
     @State private var post: MediaPost
     @State private var meta = Rule34VideoMeta()
@@ -992,7 +991,12 @@ struct Rule34VideoDetailView: View {
 
     private var isSaved: Bool {
         guard let item = item else { return false }
-        return library.isSaved(itemID: item.id, list: .favorites)
+        return accounts.isItemSaved(item.id, sourceID: "rule34video")
+    }
+
+    private var isLiked: Bool {
+        guard let item = item else { return false }
+        return accounts.isLiked(item.id, sourceID: "rule34video")
     }
 
     private var descriptionText: String {
@@ -1171,13 +1175,13 @@ struct Rule34VideoDetailView: View {
                         toggleFavorite()
                     } label: {
                         actionLabel(
-                            icon: isSaved ? "hand.thumbsup.fill" : "hand.thumbsup",
+                            icon: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup",
                             text: ratingText,
-                            active: isSaved
+                            active: isLiked
                         )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Like")
+                    .accessibilityLabel(isLiked ? "Unlike" : "Like")
 
                     Button {
                         theme.tapFeedback()
@@ -1301,6 +1305,7 @@ struct Rule34VideoDetailView: View {
                         .foregroundStyle(Rule34Style.titleText.opacity(0.86))
                         .lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                 }
             }
 
@@ -1436,25 +1441,31 @@ struct Rule34VideoDetailView: View {
         }
     }
 
+    /// Local thumbs-up state kept inside the R34V tab. Never written to Library.
     private func toggleFavorite() {
         guard let item = item else { return }
-        let saved = library.toggleSave(item, list: .favorites)
-        if saved { theme.successFeedback() }
+        let liked = accounts.toggleLiked(item.id, sourceID: "rule34video")
+        if liked { theme.successFeedback() }
     }
 
-    /// Toggles the device favourite, then updates the signed-in Rule34Video favourites list.
+    /// Toggles the R34V favourite, then updates the signed-in Rule34Video favourites list.
+    /// R34V favourites stay inside the R34V tab and never go into ZEROCHILL Library.
     private func toggleFavourite() async {
         guard let item = item else { return }
-        let wasSaved = library.isSaved(itemID: item.id, list: .favorites)
-        let saved = library.toggleSave(item, list: .favorites)
+        guard !favouritePending else { return }
+        let wasSaved = accounts.isItemSaved(item.id, sourceID: "rule34video")
+        let saved = !wasSaved
+        accounts.setItemSaved(item, sourceID: "rule34video", saved: saved)
         if saved { theme.successFeedback() }
         favouriteNote = nil
-        guard accounts.isSignedIn("rule34video") else { return }
-        guard let videoID = Rule34VideoSource.videoID(from: post) else {
-            favouriteNote = "Saved on this device. This video's Rule34Video id could not be read, so your account list was not changed."
+        guard accounts.isSignedIn("rule34video") else {
+            favouriteNote = saved ? "Saved inside the R34V tab on this device." : "Removed from R34V favourites."
             return
         }
-        guard !favouritePending else { return }
+        guard let videoID = Rule34VideoSource.videoID(from: post) else {
+            favouriteNote = saved ? "Saved inside the R34V tab. This video's Rule34Video id could not be read, so your account was not changed." : "Removed from R34V favourites."
+            return
+        }
         favouritePending = true
         defer { favouritePending = false }
         do {
@@ -1462,12 +1473,8 @@ struct Rule34VideoDetailView: View {
             favouriteNote = saved ? "Added to your Rule34Video favourites." : "Removed from your Rule34Video favourites."
             await SourceAccountStore.shared.sync("rule34video")
         } catch {
-            let current = library.isSaved(itemID: item.id, list: .favorites)
-            if current == saved {
-                _ = library.toggleSave(item, list: .favorites)
-            }
+            accounts.setItemSaved(item, sourceID: "rule34video", saved: wasSaved)
             favouriteNote = "Rule34Video did not update that favourite. " + error.localizedDescription
-            _ = wasSaved
         }
     }
 

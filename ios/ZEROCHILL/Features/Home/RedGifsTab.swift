@@ -20,6 +20,8 @@ enum RedGifsRoute: Hashable {
     case listing(RedGifsListing)
     case search
     case niches
+    case likes
+    case following
 }
 
 /// One creator, niche, tag or search listing inside the Feed tab.
@@ -801,6 +803,10 @@ struct RedGifsTab: View {
                     RedGifsSearchView()
                 case .niches:
                     RedGifsNichesView()
+                case .likes:
+                    RedGifsLikesView()
+                case .following:
+                    RedGifsFollowingView()
                 }
             }
         }
@@ -844,6 +850,17 @@ struct RedGifsTab: View {
                 }
             }
         }
+        .onChange(of: accounts.tabItems["redgifs"]?.count ?? 0) { _, _ in
+            refreshForYouIfNeeded()
+        }
+        .onChange(of: accounts.tabCreators["redgifs"]?.count ?? 0) { _, _ in
+            refreshForYouIfNeeded()
+        }
+    }
+
+    private func refreshForYouIfNeeded() {
+        guard store.homeTab == .forYou, accounts.isSignedIn("redgifs") else { return }
+        Task { await store.reload() }
     }
 
     // MARK: - Header
@@ -1094,6 +1111,8 @@ struct RedGifsTab: View {
                     closeMenu()
                     Task { await store.switchHome(.trending) }
                 }
+                drawerLink(title: "Likes", icon: "heart.fill", route: .likes)
+                drawerLink(title: "Following", icon: "person.2.fill", route: .following)
                 drawerLink(title: "Search", icon: "magnifyingglass", route: .search)
                 drawerLink(title: "Niches", icon: "square.grid.2x2.fill", route: .niches)
                 Rectangle().fill(Color.white.opacity(0.1)).frame(height: 0.5).padding(.vertical, 6)

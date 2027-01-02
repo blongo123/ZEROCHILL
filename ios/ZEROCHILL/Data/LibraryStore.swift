@@ -356,6 +356,36 @@ final class LibraryStore: ObservableObject {
         return added
     }
 
+    /// Removes R34V and RedGifs favorites and followed creators from the local
+    /// Library. Their tabs keep this data themselves.
+    func takeTabOnlySourceContent() -> (items: [String: [MediaItem]], creators: [String: [CreatorItem]]) {
+        guard let context = context else { return ([:], [:]) }
+        let sourceIDs: Set<String> = ["redgifs", "rule34video"]
+        var items: [String: [MediaItem]] = [:]
+        for saved in fetch(SavedItem.self) where saved.listRaw == SavedList.favorites.rawValue {
+            guard sourceIDs.contains(saved.sourceID) else { continue }
+            let item = LibraryStore.item(from: saved)
+            items[item.sourceID, default: []].append(item)
+            context.delete(saved)
+        }
+        var creators: [String: [CreatorItem]] = [:]
+        for favorite in fetch(FavoriteCreator.self) where sourceIDs.contains(favorite.sourceID) {
+            let slug = URL(string: favorite.pageURL)?.lastPathComponent
+            creators[favorite.sourceID, default: []].append(CreatorItem(
+                id: favorite.id,
+                name: favorite.name,
+                handle: slug,
+                avatarURL: favorite.avatarURL,
+                pageURL: favorite.pageURL,
+                sourceID: favorite.sourceID,
+                sourceName: favorite.sourceName
+            ))
+            context.delete(favorite)
+        }
+        if !items.isEmpty || !creators.isEmpty { save() }
+        return (items, creators)
+    }
+
     // MARK: - Recent searches
 
     func recordSearch(_ query: String) {

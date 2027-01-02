@@ -530,6 +530,48 @@ final class Rule34VideoSource: SourceAdapter {
         return Rule34VideoSource.parsePopularTags(from: result.html, baseURL: result.finalURL.absoluteString)
     }
 
+    /// Any artist page (models, channels or members) with sort and paging.
+    func pageVideos(urlString: String, page: Int, sort: Rule34Sort = .latest) async throws -> MediaPostPage {
+        let safePage = max(1, page)
+        guard var components = URLComponents(string: urlString), components.scheme != nil else {
+            throw SourceError.parsing("Rule34Video artist link")
+        }
+        var items = components.queryItems ?? []
+        items.removeAll { $0.name == "from" || $0.name == "page" || $0.name == "sort_by" }
+        if sort != .latest && sort != .relevance {
+            items.append(URLQueryItem(name: "sort_by", value: sort.queryValue))
+        }
+        components.queryItems = items.isEmpty ? nil : items
+        let baseURL = components.url?.absoluteString ?? urlString
+        var bases: [String] = [baseURL]
+        if let url = URL(string: baseURL), !url.path.contains("/videos") {
+            var videos = components
+            videos.path = (url.path.hasSuffix("/") ? url.path : url.path + "/") + "videos/"
+            if let value = videos.url?.absoluteString { bases.append(value) }
+        }
+        var lastError: Error = SourceError.parsing("Rule34Video artist videos")
+        var emptyPage: MediaPostPage?
+        for base in bases {
+            for candidate in Rule34VideoSource.pageCandidates(base: base, page: safePage) {
+                do {
+                    let result = try await fetchHTML(candidate)
+                    let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
+                    let info = Rule34VideoSource.parsePageInfo(from: result.html, page: safePage, posts: posts)
+                    if posts.isEmpty {
+                        if emptyPage == nil { emptyPage = info }
+                        if safePage == 1 { break }
+                        continue
+                    }
+                    return info
+                } catch {
+                    lastError = error
+                }
+            }
+        }
+        if let emptyPage = emptyPage { return emptyPage }
+        throw lastError
+    }
+
     /// Artist videos when a synced Rule34Video creator is opened from Library.
     func creatorPosts(creator: CreatorItem, request: PostRequest) async throws -> MediaPostPage {
         let page = max(1, request.page)

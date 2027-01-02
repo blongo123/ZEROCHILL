@@ -2,7 +2,7 @@ import Foundation
 import Combine
 import WebKit
 
-/// One source that offers an account login for importing favorites and creators.
+/// One source that offers an account login for syncing favorites and creators.
 struct SourceLoginDescriptor: Identifiable, Hashable {
     let id: String
     let title: String
@@ -45,10 +45,19 @@ enum SourceSessionState: Equatable {
 }
 
 /// Signs in to source websites inside the app, keeps their cookies in the
-/// default WebKit store and imports favorites, likes and creators into Library.
+/// default WebKit store and syncs favorites, likes and creators. Other sources
+/// import into Library; RedGifs and R34V keep their account data inside the
+/// Feed and R34V tabs only.
 @MainActor
 final class SourceAccountStore: ObservableObject {
     static let shared = SourceAccountStore()
+
+    /// RedGifs and R34V account data stays inside their tabs and never goes into Library.
+    static let tabOnlySourceIDs: Set<String> = ["redgifs", "rule34video"]
+
+    static func keepsAccountDataInTab(_ sourceID: String) -> Bool {
+        tabOnlySourceIDs.contains(sourceID)
+    }
 
     static let mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
@@ -101,6 +110,10 @@ final class SourceAccountStore: ObservableObject {
         static let signedIn = "zc.sourceAccounts.signedIn"
         static let messages = "zc.sourceAccounts.messages"
         static let profiles = "zc.sourceAccounts.profiles"
+        static let tabItems = "zc.sourceAccounts.tabItems"
+        static let tabCreators = "zc.sourceAccounts.tabCreators"
+        static let tabLiked = "zc.sourceAccounts.tabLiked"
+        static let migratedOutOfLibrary = "zc.sourceAccounts.migratedOutOfLibrary"
     }
 
     private static let userAgent = mobileUserAgent
@@ -117,6 +130,10 @@ final class SourceAccountStore: ObservableObject {
     @Published private(set) var profiles: [String: SourceAccountProfile] = [:]
     @Published private(set) var syncingIDs: Set<String> = []
     @Published private(set) var isSyncingAll = false
+    /// Likes, favourites and followed artists kept inside the RedGifs Feed and R34V tabs.
+    @Published private(set) var tabItems: [String: [MediaItem]] = [:]
+    @Published private(set) var tabCreators: [String: [CreatorItem]] = [:]
+    @Published private(set) var tabLikedIDs: [String: [String]] = [:]
 
     private let session: URLSession
     private var redGifsCache: RedGifsTokenCache?
@@ -136,6 +153,18 @@ final class SourceAccountStore: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: Keys.profiles),
            let saved = try? JSONDecoder().decode([String: SourceAccountProfile].self, from: data) {
             profiles = saved
+        }
+        if let data = UserDefaults.standard.data(forKey: Keys.tabItems),
+           let saved = try? JSONDecoder().decode([String: [MediaItem]].self, from: data) {
+            tabItems = saved
+        }
+        if let data = UserDefaults.standard.data(forKey: Keys.tabCreators),
+           let saved = try? JSONDecoder().decode([String: [CreatorItem]].self, from: data) {
+            tabCreators = saved
+        }
+        if let data = UserDefaults.standard.data(forKey: Keys.tabLiked),
+           let saved = try? JSONDecoder().decode([String: [String]].self, from: data) {
+            tabLikedIDs = saved
         }
     }
 
@@ -159,6 +188,151 @@ final class SourceAccountStore: ObservableObject {
 
     func isSyncing(_ id: String) -> Bool {
         syncingIDs.contains(id)
+    }
+
+    // MARK: - Data kept inside the R34V and Feed tabs
+
+    func items(for sourceID: String) -> [MediaItem] {
+        tabItems[sourceID] ?? []
+    }
+
+    func creators(for sourceID: String) -> [CreatorItem] {
+        tabCreators[sourceID] ?? []
+    }
+
+    func isItemSaved(_ itemID: String, sourceID: String) -> Bool {
+        (tabItems[sourceID] ?? []).contains { $0.id == itemID }
+    }
+
+    @discardableResult
+    func toggleItemSaved(_ item: MediaItem) -> Bool {
+        let sourceID = item.sourceID
+        guard Self.keepsAccountDataInTab(sourceID) else { return false }
+        let saved = !isItemSaved(item.id, sourceID: sourceID)
+        setItemSaved(item, sourceID: sourceID, saved: saved)
+        return saved
+    }
+
+    func setItemSaved(_ item: MediaItem, sourceID: String, saved: Bool) {
+        guard Self.keepsAccountDataInTab(sourceID) else { return }
+        var list = tabItems[sourceID] ?? []
+        list.removeAll { $0.id == item.id }
+        if saved { list.insert(item, at: 0) }
+        tabItems[sourceID] = list
+        persistTabData()
+    }
+
+    func isLiked(_ itemID: String, sourceID: String) -> Bool {
+        (tabLikedIDs[sourceID] ?? []).contains(itemID)
+    }
+
+    @discardableResult
+    func toggleLiked(_ itemID: String, sourceID: String) -> Bool {
+        guard Self.keepsAccountDataInTab(sourceID) else { return false }
+        var list = tabLikedIDs[sourceID] ?? []
+        let liked: Bool
+        if let index = list.firstIndex(of: itemID) {
+            list.remove(at: index)
+            liked = false
+        } else {
+            list.insert(itemID, at: 0)
+            liked = true
+        }
+        tabLikedIDs[sourceID] = list
+        persistTabData()
+        return liked
+    }
+
+    func isCreatorFollowed(_ creator: CreatorItem) -> Bool {
+        let key = Self.creatorKey(creator)
+        return (tabCreators[creator.sourceID] ?? []).contains { Self.creatorKey($0) == key }
+    }
+
+    @discardableResult
+    func toggleCreatorFollowed(_ creator: CreatorItem) -> Bool {
+        let followed = !isCreatorFollowed(creator)
+        setCreatorFollowed(creator, followed: followed)
+        return followed
+    }
+
+    func setCreatorFollowed(_ creator: CreatorItem, followed: Bool) {
+        let sourceID = creator.sourceID
+        guard Self.keepsAccountDataInTab(sourceID) else { return }
+        let key = Self.creatorKey(creator)
+        var list = tabCreators[sourceID] ?? []
+        list.removeAll { Self.creatorKey($0) == key }
+        if followed { list.insert(creator, at: 0) }
+        tabCreators[sourceID] = list
+        persistTabData()
+    }
+
+    private static func creatorKey(_ creator: CreatorItem) -> String {
+        let handle = (creator.handle ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !handle.isEmpty { return creator.sourceID + "|" + handle }
+        return creator.sourceID + "|" + creator.pageURL.lowercased()
+    }
+
+    /// Moves R34V and RedGifs favorites and followed creators out of the local Library once.
+    func migrateLegacyLibraryDataIfNeeded() {
+        guard !UserDefaults.standard.bool(forKey: Keys.migratedOutOfLibrary) else { return }
+        let moved = LibraryStore.shared.takeTabOnlySourceContent()
+        for (sourceID, list) in moved.items where Self.keepsAccountDataInTab(sourceID) {
+            tabItems[sourceID] = Self.mergeItems(server: tabItems[sourceID] ?? [], local: list)
+        }
+        for (sourceID, list) in moved.creators where Self.keepsAccountDataInTab(sourceID) {
+            tabCreators[sourceID] = Self.mergeCreators(server: tabCreators[sourceID] ?? [], local: list)
+        }
+        persistTabData()
+        UserDefaults.standard.set(true, forKey: Keys.migratedOutOfLibrary)
+    }
+
+    private static func mergeItems(server: [MediaItem], local: [MediaItem]) -> [MediaItem] {
+        var seen = Set<String>()
+        var result: [MediaItem] = []
+        for item in server + local where seen.insert(item.id).inserted {
+            result.append(item)
+        }
+        return result
+    }
+
+    private static func mergeCreators(server: [CreatorItem], local: [CreatorItem]) -> [CreatorItem] {
+        var seen = Set<String>()
+        var result: [CreatorItem] = []
+        for creator in server + local {
+            let key = Self.creatorKey(creator)
+            if seen.insert(key).inserted { result.append(creator) }
+        }
+        return result
+    }
+
+    private func storeSyncedTabData(sourceID: String, items: [MediaItem], creators: [CreatorItem]) {
+        if sourceID == "redgifs" {
+            tabItems[sourceID] = Self.mergeItems(server: items, local: tabItems[sourceID] ?? [])
+            tabCreators[sourceID] = Self.mergeCreators(server: creators, local: tabCreators[sourceID] ?? [])
+        } else {
+            tabItems[sourceID] = items
+            tabCreators[sourceID] = creators
+        }
+        persistTabData()
+    }
+
+    private func clearTabData(_ sourceID: String) {
+        tabItems[sourceID] = nil
+        tabCreators[sourceID] = nil
+        tabLikedIDs[sourceID] = nil
+        persistTabData()
+    }
+
+    private func persistTabData() {
+        if let data = try? JSONEncoder().encode(tabItems) {
+            UserDefaults.standard.set(data, forKey: Keys.tabItems)
+        }
+        if let data = try? JSONEncoder().encode(tabCreators) {
+            UserDefaults.standard.set(data, forKey: Keys.tabCreators)
+        }
+        if let data = try? JSONEncoder().encode(tabLikedIDs) {
+            UserDefaults.standard.set(data, forKey: Keys.tabLiked)
+        }
     }
 
     // MARK: - Session checks
@@ -289,9 +463,10 @@ final class SourceAccountStore: ObservableObject {
         }
     }
 
-    /// Checks one login and imports its favorites, likes and creators.
+    /// Checks one login and syncs its favorites, likes and creators.
     func sync(_ sourceID: String) async {
         guard let source = descriptor(sourceID) else { return }
+        migrateLegacyLibraryDataIfNeeded()
         if syncingIDs.contains(sourceID) {
             pendingSyncIDs.insert(sourceID)
             return
@@ -338,18 +513,38 @@ final class SourceAccountStore: ObservableObject {
                 markSignedOut(sourceID, source: source)
                 return
             }
-            if let profile = outcome.profile {
-                profiles[sourceID] = profile
-                persistProfiles()
-            }
-            let addedItems = LibraryStore.shared.importSyncedItems(outcome.items)
-            let addedCreators = LibraryStore.shared.importSyncedCreators(outcome.creators)
-            if addedItems == 0 && addedCreators == 0 {
-                messages[sourceID] = outcome.message ?? "Signed in. Nothing new to import yet."
+            if Self.keepsAccountDataInTab(sourceID) {
+                storeSyncedTabData(sourceID: sourceID, items: outcome.items, creators: outcome.creators)
+                if var profile = outcome.profile {
+                    profile.favoritesCount = outcome.items.count
+                    profile.subscriptionsCount = outcome.creators.count
+                    profiles[sourceID] = profile
+                    persistProfiles()
+                }
+                if outcome.items.isEmpty && outcome.creators.isEmpty {
+                    messages[sourceID] = outcome.message ?? "Signed in. Nothing to sync yet."
+                } else {
+                    let itemWord = sourceID == "redgifs" ? "like" : "favourite"
+                    let creatorWord = sourceID == "redgifs" ? "followed creator" : "subscription"
+                    let itemsWord = outcome.items.count == 1 ? itemWord : itemWord + "s"
+                    let creatorsWord = outcome.creators.count == 1 ? creatorWord : creatorWord + "s"
+                    let place = sourceID == "redgifs" ? "Feed" : "R34V"
+                    messages[sourceID] = "Synced \(outcome.items.count) \(itemsWord) and \(outcome.creators.count) \(creatorsWord) inside \(place)."
+                }
             } else {
-                let itemWord = addedItems == 1 ? "favorite" : "favorites"
-                let creatorWord = addedCreators == 1 ? "creator" : "creators"
-                messages[sourceID] = "Imported \(addedItems) \(itemWord) and \(addedCreators) \(creatorWord)."
+                if let profile = outcome.profile {
+                    profiles[sourceID] = profile
+                    persistProfiles()
+                }
+                let addedItems = LibraryStore.shared.importSyncedItems(outcome.items)
+                let addedCreators = LibraryStore.shared.importSyncedCreators(outcome.creators)
+                if addedItems == 0 && addedCreators == 0 {
+                    messages[sourceID] = outcome.message ?? "Signed in. Nothing new to import yet."
+                } else {
+                    let itemWord = addedItems == 1 ? "favorite" : "favorites"
+                    let creatorWord = addedCreators == 1 ? "creator" : "creators"
+                    messages[sourceID] = "Imported \(addedItems) \(itemWord) and \(addedCreators) \(creatorWord) to Library."
+                }
             }
             errors[sourceID] = nil
             persistMessages()
@@ -359,13 +554,13 @@ final class SourceAccountStore: ObservableObject {
             } else {
                 signedInIDs.insert(sourceID)
                 persistSignedIn()
-                errors[sourceID] = "Signed in, but \(source.title) data could not be imported yet. " + error.localizedDescription
+                errors[sourceID] = "Signed in, but \(source.title) data could not be synced yet. " + error.localizedDescription
                 persistMessages()
             }
         } catch {
             signedInIDs.insert(sourceID)
             persistSignedIn()
-            errors[sourceID] = "Signed in, but \(source.title) data could not be imported yet. " + error.localizedDescription
+            errors[sourceID] = "Signed in, but \(source.title) data could not be synced yet. " + error.localizedDescription
             persistMessages()
         }
     }
@@ -373,6 +568,7 @@ final class SourceAccountStore: ObservableObject {
     /// Finds website logins that were saved before the app knew they were signed in
     /// (for example a login window closed by leaving the app) and syncs them.
     func restoreSessions() async {
+        migrateLegacyLibraryDataIfNeeded()
         guard !isRestoring else { return }
         if Date().timeIntervalSince(lastRestore) < 5 { return }
         lastRestore = Date()
@@ -409,19 +605,23 @@ final class SourceAccountStore: ObservableObject {
         profiles[sourceID] = nil
         messages[sourceID] = nil
         if sourceID == "redgifs" { redGifsCache = nil }
-        errors[sourceID] = "Sign in to \(source.title) to import your favorites, likes and creators."
+        errors[sourceID] = "Sign in to \(source.title) to sync your favorites, likes and creators."
         persistSignedIn()
         persistProfiles()
         persistMessages()
     }
 
-    /// Signs out and clears the site cookies for this source. Imported items stay in Library.
+    /// Signs out and clears the site cookies for this source. Other sources keep
+    /// their imported items in Library; R34V and RedGifs clear their tab data.
     func signOut(_ sourceID: String) async {
         if let source = descriptor(sourceID) {
             await deleteCookies(for: source.cookieDomains)
         }
         if sourceID == "redgifs" {
             redGifsCache = nil
+        }
+        if Self.keepsAccountDataInTab(sourceID) {
+            clearTabData(sourceID)
         }
         signedInIDs.remove(sourceID)
         profiles[sourceID] = nil

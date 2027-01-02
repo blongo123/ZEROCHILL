@@ -1,10 +1,13 @@
 import SwiftUI
 import Foundation
+import UIKit
 
 // MARK: - Linkable post text
 
 /// Renders post text with tappable links (open in the in-app browser) and
-/// tappable #hashtags (open the tag's posts), like cum.st captions.
+/// tappable #hashtags (open the tag's posts), like cum.st captions. The text
+/// uses a native selectable text view, so long-press highlight, drag handles
+/// and the Copy / Look Up menu work like on a website.
 struct LinkablePostText: View {
     let text: String
     var onOpenURL: (URL) -> Void = { _ in }
@@ -12,36 +15,40 @@ struct LinkablePostText: View {
     @EnvironmentObject private var theme: AppTheme
 
     var body: some View {
-        Text(attributed)
-            .font(theme.font(size: 15))
-            .foregroundStyle(theme.palette.textPrimary)
-            .tint(theme.palette.accent)
-            .lineSpacing(2)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-            .environment(\.openURL, OpenURLAction { url in
+        SelectablePostTextView(
+            attributed: attributed,
+            textColor: UIColor(theme.palette.textPrimary),
+            linkColor: UIColor(theme.palette.accent),
+            onOpen: { url in
                 if url.scheme == "zerochill-tag" {
                     let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
                     if let name = components?.queryItems?.first(where: { $0.name == "name" })?.value, !name.isEmpty {
                         onTag(name)
-                        return .handled
                     }
-                    return .discarded
+                    return
                 }
                 if url.scheme == "http" || url.scheme == "https" {
                     onOpenURL(url)
-                    return .handled
                 }
-                return .systemAction
-            })
+            }
+        )
+        .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var attributed: AttributedString {
+    private var uiFont: UIFont {
+        let size = max(9, 15 * theme.textScale)
+        if !theme.useSystemFont, let descriptor = UIFont.systemFont(ofSize: size).fontDescriptor.withDesign(.rounded) {
+            return UIFont(descriptor: descriptor, size: size)
+        }
+        return UIFont.systemFont(ofSize: size)
+    }
+
+    private var attributed: NSAttributedString {
         let parsed = PostText.segments(from: text)
         let source = parsed.map(\.text).joined()
         let ns = source as NSString
         let full = NSRange(location: 0, length: ns.length)
-        guard full.length > 0 else { return AttributedString("") }
+        guard full.length > 0 else { return NSAttributedString(string: "") }
         var spans: [(range: NSRange, url: URL)] = []
         var offset = 0
         for segment in parsed {
@@ -75,24 +82,83 @@ struct LinkablePostText: View {
             }
         }
         spans.sort { $0.range.location < $1.range.location }
-        var output = AttributedString("")
-        var cursor = 0
+        let output = NSMutableAttributedString(
+            string: source,
+            attributes: [
+                .font: uiFont,
+                .foregroundColor: UIColor(theme.palette.textPrimary)
+            ]
+        )
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 2
+        output.addAttribute(.paragraphStyle, value: paragraph, range: full)
         for span in spans {
-            if span.range.location < cursor { continue }
-            if span.range.location > cursor {
-                output.append(AttributedString(ns.substring(with: NSRange(location: cursor, length: span.range.location - cursor))))
-            }
-            let shown = ns.substring(with: span.range)
-            var piece = AttributedString(shown)
-            piece.link = span.url
-            piece.foregroundColor = theme.palette.accent
-            output.append(piece)
-            cursor = span.range.location + span.range.length
-        }
-        if cursor < full.length {
-            output.append(AttributedString(ns.substring(from: cursor)))
+            output.addAttributes([
+                .link: span.url,
+                .foregroundColor: UIColor(theme.palette.accent)
+            ], range: span.range)
         }
         return output
+    }
+}
+
+/// Non-editable, selectable UITextView used for post text. Text selection,
+/// highlight handles and the system Copy / Look Up / Translate menu match Safari.
+private struct SelectablePostTextView: UIViewRepresentable {
+    let attributed: NSAttributedString
+    let textColor: UIColor
+    let linkColor: UIColor
+    let onOpen: (URL) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onOpen: onOpen)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.isScrollEnabled = false
+        view.backgroundColor = .clear
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.dataDetectorTypes = []
+        view.overrideUserInterfaceStyle = .dark
+        view.delegate = context.coordinator
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return view
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.onOpen = onOpen
+        if !uiView.attributedText.isEqual(to: attributed) {
+            uiView.attributedText = attributed
+        }
+        uiView.textColor = textColor
+        uiView.linkTextAttributes = [.foregroundColor: linkColor]
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        let width = proposal.width ?? 340
+        guard width > 0, width.isFinite else { return nil }
+        let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: ceil(size.height))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var onOpen: (URL) -> Void
+
+        init(onOpen: @escaping (URL) -> Void) {
+            self.onOpen = onOpen
+        }
+
+        func textView(_ textView: UITextView, shouldInteractWith URL: URL, in characterRange: NSRange, interaction: UITextItemInteraction) -> Bool {
+            if interaction == .invokeDefaultAction {
+                onOpen(URL)
+                return false
+            }
+            return URL.scheme == "http" || URL.scheme == "https"
+        }
     }
 }
 

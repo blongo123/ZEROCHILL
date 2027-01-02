@@ -67,6 +67,8 @@ enum Rule34Route: Hashable {
     case tags
     case forYou
     case favorites
+    case subscriptions
+    case page(title: String, url: String)
 }
 
 /// One page request handled by the paged listing store.
@@ -77,6 +79,7 @@ struct Rule34BrowseRequest: Hashable {
         case category(String)
         case model(String)
         case tag(String)
+        case page(String)
     }
 
     var kind: Kind
@@ -315,6 +318,8 @@ final class Rule34PagedStore: ObservableObject {
             return try await source.modelVideos(slug: slug, page: target, sort: request.sort)
         case .tag(let slug):
             return try await source.tagVideos(slug: slug, page: target, sort: request.sort)
+        case .page(let url):
+            return try await source.pageVideos(urlString: url, page: target, sort: request.sort)
         }
     }
 }
@@ -544,6 +549,9 @@ struct Rule34VideoTab: View {
                                 if accounts.isSignedIn("rule34video"), !store.recommendations.isEmpty {
                                     recommendedSection
                                 }
+                                if accounts.isSignedIn("rule34video"), !accounts.creators(for: "rule34video").isEmpty {
+                                    followedArtistsSection
+                                }
                                 if let notice = store.notice, !notice.isEmpty {
                                     noticeBanner(notice)
                                 }
@@ -615,6 +623,14 @@ struct Rule34VideoTab: View {
                     Rule34ForYouView()
                 case .favorites:
                     Rule34FavoritesView()
+                case .subscriptions:
+                    Rule34SubscriptionsView()
+                case .page(let title, let url):
+                    Rule34ListingView(
+                        title: title,
+                        subtitle: "Artist",
+                        content: .videos(Rule34BrowseRequest(kind: .page(url)))
+                    )
                 }
             }
             .sheet(isPresented: $showFilter) {
@@ -667,6 +683,17 @@ struct Rule34VideoTab: View {
         .onChange(of: accounts.signedInIDs) { _, _ in
             Task { await store.loadRecommendations(force: true) }
         }
+        .onChange(of: accounts.tabItems["rule34video"]?.count ?? 0) { _, _ in
+            refreshRecommendationsIfNeeded()
+        }
+        .onChange(of: accounts.tabCreators["rule34video"]?.count ?? 0) { _, _ in
+            refreshRecommendationsIfNeeded()
+        }
+    }
+
+    private func refreshRecommendationsIfNeeded() {
+        guard accounts.isSignedIn("rule34video") else { return }
+        Task { await store.loadRecommendations(force: true) }
     }
 
     private var recommendedSection: some View {
@@ -695,6 +722,50 @@ struct Rule34VideoTab: View {
                         .accessibilityLabel(post.shortTitle)
                     }
                 }
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private var followedArtistsSection: some View {
+        let artists = Array(accounts.creators(for: "rule34video").prefix(12))
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Artists you follow")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 0)
+                NavigationLink(value: Rule34Route.subscriptions) {
+                    Text("See all")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Rule34Style.accentLight)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 2)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(artists) { artist in
+                        NavigationLink(value: Rule34SubscriptionsView.route(for: artist)) {
+                            VStack(spacing: 6) {
+                                RemoteImage(url: URL(string: artist.avatarURL ?? ""), headers: Rule34Style.imageHeaders)
+                                    .frame(width: 62, height: 62)
+                                    .clipShape(Circle())
+                                    .background(Rule34Style.button)
+                                    .overlay(Circle().strokeBorder(Rule34Style.line, lineWidth: 0.8))
+                                Text(artist.name)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Rule34Style.titleText)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.center)
+                                    .frame(width: 74)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(artist.name)
+                    }
+                }
+                .padding(.horizontal, 2)
             }
         }
         .padding(.top, 2)
@@ -963,6 +1034,7 @@ struct Rule34VideoTab: View {
                         menuLink(title: "Tags", icon: "number", route: .tags)
                         menuLink(title: "For you", icon: "star", route: .forYou)
                         menuLink(title: "Favourites", icon: "heart", route: .favorites)
+                        menuLink(title: "Subscriptions", icon: "person.2.fill", route: .subscriptions)
                         menuLink(title: "Search", icon: "magnifyingglass", route: .search(nil))
 
                         menuDivider

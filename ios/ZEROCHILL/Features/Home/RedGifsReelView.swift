@@ -183,10 +183,10 @@ struct RedGifsReelPage: View {
     let onRetry: () -> Void
 
     @EnvironmentObject private var theme: AppTheme
-    @ObservedObject private var library = LibraryStore.shared
+    @ObservedObject private var accounts = SourceAccountStore.shared
 
     private var isSaved: Bool {
-        library.isSaved(itemID: item.id, list: .favorites)
+        accounts.isItemSaved(item.id, sourceID: "redgifs")
     }
 
     var body: some View {
@@ -248,7 +248,7 @@ struct RedGifsReelPage: View {
                 statIcon(icon: "eye", text: RedGifsFormat.count(item.views ?? 0))
                 Button {
                     theme.tapFeedback()
-                    let saved = library.toggleSave(item, list: .favorites)
+                    let saved = accounts.toggleItemSaved(item)
                     if saved { theme.successFeedback() }
                 } label: {
                     VStack(spacing: 4) {
@@ -280,7 +280,16 @@ struct RedGifsReelPage: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             .padding(.trailing, 12)
-            .padding(.bottom, 18)
+            .padding(.bottom, 30)
+
+            if isCurrent && playback.isReady(for: item) {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    RedGifsReelProgressBar(model: playback.model)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 6)
+                }
+            }
         }
         .clipped()
     }
@@ -295,5 +304,68 @@ struct RedGifsReelPage: View {
                 .foregroundStyle(.white)
         }
         .shadow(color: .black.opacity(0.6), radius: 4)
+    }
+}
+
+/// Thin RedGifs-style progress bar at the bottom of a Feed video. Drag or tap
+/// to move forward and back through the video.
+@MainActor
+private struct RedGifsReelProgressBar: View {
+    @ObservedObject var model: PlayerViewModel
+    @State private var isScrubbing = false
+    @State private var scrubTime: Double = 0
+
+    private var total: Double {
+        model.duration > 0 ? model.duration : 0.1
+    }
+
+    private var current: Double {
+        let value = isScrubbing ? scrubTime : model.currentTime
+        return min(max(value, 0), total)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = max(proxy.size.width, 1)
+            let progress = min(max(current / total, 0), 1)
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(0.28))
+                    .frame(height: 3.5)
+                Capsule(style: .continuous)
+                    .fill(Color.white)
+                    .frame(width: max(3.5, width * progress), height: 3.5)
+            }
+            .frame(maxHeight: .infinity, alignment: .center)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard model.duration > 0 else { return }
+                        if !isScrubbing {
+                            isScrubbing = true
+                            model.beginScrubbing()
+                        }
+                        let ratio = min(max(value.location.x / width, 0), 1)
+                        scrubTime = ratio * model.duration
+                        model.previewScrub(to: scrubTime)
+                    }
+                    .onEnded { value in
+                        guard model.duration > 0 else {
+                            isScrubbing = false
+                            return
+                        }
+                        let ratio = min(max(value.location.x / width, 0), 1)
+                        let target = isScrubbing ? scrubTime : ratio * model.duration
+                        isScrubbing = false
+                        model.previewScrub(to: target)
+                        model.endScrubbing(to: target)
+                    }
+            )
+        }
+        .frame(height: 22)
+        .accessibilityElement()
+        .accessibilityLabel("Video progress")
+        .accessibilityValue(PostText.durationString(current) + " of " + PostText.durationString(model.duration))
     }
 }

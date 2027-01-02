@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Source logins: sign in to each connected website and import its favorites,
-/// likes and creators into ZEROCHILL Library.
+/// Source logins: sign in to each connected website and sync its favorites,
+/// likes and creators. R34V and RedGifs keep them inside their tabs; other
+/// sources import into ZEROCHILL Library.
 @MainActor
 struct SourceAccountsView: View {
     @EnvironmentObject private var theme: AppTheme
@@ -36,7 +37,7 @@ struct SourceAccountsView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 2)
 
-                Text("Sign in on each source's own page inside ZEROCHILL. Your favorites, likes and creators are copied into Library → Favorites and Library → Creators. Passwords stay with the source page.")
+                Text("Sign in on each source's own page inside ZEROCHILL. R34V favourites, For you and subscriptions stay inside the R34V tab. RedGifs likes and followed creators stay inside the Feed tab. Other sources copy favorites, likes and creators into Library → Favorites and Library → Creators. Passwords stay with the source page.")
                     .font(theme.font(size: 12))
                     .foregroundStyle(theme.palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -69,7 +70,7 @@ struct SourceAccountsView: View {
             Text("Sign in and import")
                 .font(theme.font(size: 18, weight: .bold))
                 .foregroundStyle(theme.palette.textPrimary)
-            Text("Sign in to a source once. ZEROCHILL imports your favorites, likes and followed creators from that source. Run Sync again any time to pick up new ones.")
+            Text("Sign in to a source once. ZEROCHILL syncs your favorites, likes and followed creators from that source. R34V and RedGifs keep this data in their own tabs. Other sources import it into Library. Run Sync again any time to pick up new changes.")
                 .font(theme.font(size: 13))
                 .foregroundStyle(theme.palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

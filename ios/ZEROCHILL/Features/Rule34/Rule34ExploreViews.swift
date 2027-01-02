@@ -904,7 +904,6 @@ struct Rule34ForYouView: View {
 struct Rule34FavoritesView: View {
     @EnvironmentObject private var theme: AppTheme
     @ObservedObject private var accounts = SourceAccountStore.shared
-    @ObservedObject private var library = LibraryStore.shared
     @State private var posts: [MediaPost] = []
     @State private var sort: Rule34Sort = .latest
     @State private var page = 1
@@ -929,7 +928,6 @@ struct Rule34FavoritesView: View {
     }
 
     var body: some View {
-        let _ = library.revision
         let localPosts = favoritePosts()
         VStack(spacing: 0) {
             Rule34PageHeader(title: "Favourites", showsSearch: false)
@@ -952,6 +950,9 @@ struct Rule34FavoritesView: View {
         .toolbar(.hidden, for: .navigationBar)
         .task { await load(force: false) }
         .onChange(of: accounts.signedInIDs) { _, _ in
+            Task { await load(force: true) }
+        }
+        .onChange(of: accounts.tabItems["rule34video"]?.map(\.id) ?? []) { _, _ in
             Task { await load(force: true) }
         }
         .sheet(isPresented: $showSort) {
@@ -980,7 +981,7 @@ struct Rule34FavoritesView: View {
             Text("Favourites")
                 .font(.system(size: 23, weight: .bold))
                 .foregroundStyle(.white)
-            let count = total ?? posts.count
+            let count = total ?? (posts.isEmpty ? localPosts.count : posts.count)
             if count > 0 {
                 Text("(" + Rule34Format.full(count) + ")")
                     .font(.system(size: 18, weight: .medium))
@@ -1023,7 +1024,7 @@ struct Rule34FavoritesView: View {
         }
         .buttonStyle(.plain)
 
-        if posts.isEmpty {
+        if posts.isEmpty && localPosts.isEmpty {
             if isLoading {
                 VStack(spacing: 10) {
                     ProgressView().controlSize(.large).tint(.white)
@@ -1048,12 +1049,15 @@ struct Rule34FavoritesView: View {
                     message: "Tap Favourite on a Rule34Video video to add it to your account and see it here."
                 )
             }
-            if !localPosts.isEmpty {
-                localSection(localPosts)
-            }
         } else {
+            let shown = posts.isEmpty ? localPosts : posts
+            if posts.isEmpty {
+                Text("Favourites from your Rule34Video account.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Rule34Style.muted)
+            }
             LazyVGrid(columns: columns, spacing: 14) {
-                ForEach(posts) { post in
+                ForEach(shown) { post in
                     NavigationLink(value: Rule34Route.video(post)) {
                         Rule34VideoCard(post: post)
                     }
@@ -1061,16 +1065,18 @@ struct Rule34FavoritesView: View {
                     .accessibilityLabel(post.shortTitle)
                 }
             }
-            Rule34PaginationBar(
-                page: page,
-                totalPages: totalPages,
-                hasMore: hasMore,
-                isLoading: isLoading,
-                show: !posts.isEmpty || page > 1,
-                onSelect: { target in Task { await goToPage(target) } },
-                onPrevious: { Task { await goToPage(page - 1) } },
-                onNext: { Task { await goToPage(page + 1) } }
-            )
+            if !posts.isEmpty {
+                Rule34PaginationBar(
+                    page: page,
+                    totalPages: totalPages,
+                    hasMore: hasMore,
+                    isLoading: isLoading,
+                    show: !posts.isEmpty || page > 1,
+                    onSelect: { target in Task { await goToPage(target) } },
+                    onPrevious: { Task { await goToPage(page - 1) } },
+                    onNext: { Task { await goToPage(page + 1) } }
+                )
+            }
         }
     }
 
@@ -1086,7 +1092,7 @@ struct Rule34FavoritesView: View {
                     .foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("Log in to Rule34Video to see your account favourites, playlists and subscriptions inside ZEROCHILL. Videos you favourite on this device are saved below.")
+            Text("Log in to Rule34Video to see your account favourites, playlists and subscriptions inside the R34V tab. Videos you favourite on this device stay inside R34V.")
                 .font(.system(size: 13))
                 .foregroundStyle(Rule34Style.titleText.opacity(0.85))
                 .fixedSize(horizontal: false, vertical: true)
@@ -1125,7 +1131,7 @@ struct Rule34FavoritesView: View {
     @ViewBuilder
     private func localSection(_ localPosts: [MediaPost]) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("Saved on this device")
+            Text("Saved in R34V on this device")
                 .font(.system(size: 18, weight: .bold))
                 .foregroundStyle(.white)
             if !localPosts.isEmpty {
@@ -1206,14 +1212,9 @@ struct Rule34FavoritesView: View {
         }
     }
 
+    /// R34V favourites kept inside the R34V tab. Never read from ZEROCHILL Library.
     private func favoritePosts() -> [MediaPost] {
-        var result: [MediaPost] = []
-        for record in library.savedItems(list: .favorites) {
-            let item = LibraryStore.item(from: record)
-            guard item.sourceID == "rule34video" else { continue }
-            result.append(makePost(item))
-        }
-        return result
+        accounts.items(for: "rule34video").map { makePost($0) }
     }
 
     private func makePost(_ item: MediaItem) -> MediaPost {
@@ -1257,5 +1258,186 @@ struct Rule34FavoritesView: View {
             popularity: item.popularity,
             views: item.views
         )
+    }
+}
+
+/// Rule34Video Subscriptions page: artists followed by the signed-in R34V
+/// account. Data comes from the R34V sync and stays inside the R34V tab.
+@MainActor
+struct Rule34SubscriptionsView: View {
+    @EnvironmentObject private var theme: AppTheme
+    @ObservedObject private var accounts = SourceAccountStore.shared
+    @State private var loginSource: SourceLoginDescriptor?
+
+    private var signedIn: Bool { accounts.isSignedIn("rule34video") }
+    private var syncing: Bool { accounts.isSyncing("rule34video") }
+    private var artists: [CreatorItem] { accounts.creators(for: "rule34video") }
+    private var username: String { accounts.profile("rule34video")?.username ?? "" }
+
+    /// Opens a followed artist inside the R34V tab.
+    static func route(for creator: CreatorItem) -> Rule34Route {
+        if let url = URL(string: creator.pageURL) {
+            let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+            if parts.count >= 2, parts[0] == "models" {
+                return .model(Rule34Model(slug: parts[1], name: creator.name, count: nil, imageURL: creator.avatarURL))
+            }
+        }
+        return .page(title: creator.name, url: creator.pageURL)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rule34PageHeader(title: "Subscriptions", showsSearch: false)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if signedIn {
+                        header
+                        if artists.isEmpty {
+                            Rule34MessageView(
+                                icon: "person.2",
+                                title: "No subscriptions yet",
+                                message: "Follow artists on Rule34Video, then tap Sync to see them here.",
+                                retryTitle: "Sync now",
+                                retry: { Task { await accounts.sync("rule34video") } }
+                            )
+                        } else {
+                            LazyVStack(spacing: 8) {
+                                ForEach(artists) { artist in
+                                    NavigationLink(value: Rule34SubscriptionsView.route(for: artist)) {
+                                        row(artist)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    } else {
+                        signedOut
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 12)
+                .padding(.bottom, 26)
+                .readableWidth(1120)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .background(Rule34Style.page.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(item: $loginSource, onDismiss: {
+            Task { await accounts.sync("rule34video") }
+        }) { source in
+            SourceLoginView(descriptor: source, onSignedIn: {
+                loginSource = nil
+            })
+            .environmentObject(theme)
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Subscriptions")
+                    .font(.system(size: 23, weight: .bold))
+                    .foregroundStyle(.white)
+                if !artists.isEmpty {
+                    Text("(" + Rule34Format.full(artists.count) + ")")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Rule34Style.muted)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    theme.tapFeedback()
+                    Task { await accounts.sync("rule34video") }
+                } label: {
+                    HStack(spacing: 5) {
+                        if syncing {
+                            ProgressView().controlSize(.small).tint(.white)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .bold))
+                        }
+                        Text(syncing ? "Syncing…" : "Sync")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background(Rule34Style.button, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(syncing)
+            }
+            Text(username.isEmpty ? "Artists you follow on Rule34Video." : "Artists " + username + " follows on Rule34Video.")
+                .font(.system(size: 12))
+                .foregroundStyle(Rule34Style.muted)
+        }
+    }
+
+    private var signedOut: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "person.2.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(Rule34Style.accentLight)
+                Text("Log in to see artists you follow")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Log in to Rule34Video to see your account favourites, recommendations and subscriptions inside the R34V tab.")
+                .font(.system(size: 13))
+                .foregroundStyle(Rule34Style.titleText.opacity(0.85))
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                theme.tapFeedback()
+                loginSource = SourceAccountStore.shared.descriptor("rule34video")
+            } label: {
+                Text("Log in to Rule34Video")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(Rule34Style.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Rule34Style.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Rule34Style.line, lineWidth: 0.8)
+        )
+    }
+
+    private func row(_ artist: CreatorItem) -> some View {
+        HStack(spacing: 10) {
+            RemoteImage(url: URL(string: artist.avatarURL ?? ""), headers: Rule34Style.imageHeaders)
+                .frame(width: 46, height: 46)
+                .clipShape(Circle())
+                .background(Rule34Style.button)
+                .overlay(Circle().strokeBorder(Rule34Style.line, lineWidth: 0.8))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(artist.name)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(Rule34Style.titleText)
+                    .lineLimit(1)
+                Text(artist.handle.map { "@" + $0 } ?? "Subscription")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Rule34Style.muted)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Rule34Style.muted)
+        }
+        .padding(10)
+        .background(Rule34Style.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Rule34Style.softLine, lineWidth: 0.8)
+        )
+        .contentShape(Rectangle())
     }
 }
