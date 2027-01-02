@@ -3,6 +3,7 @@ name: iOS unsigned IPA
 on:
   push:
     branches:
+      - main
       - freebuff/985311f1cabf19e7a9c61ccd
     paths:
       - "ios/**"
