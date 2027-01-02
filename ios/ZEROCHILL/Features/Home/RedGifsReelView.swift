@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 /// Owns one AVPlayer for RedGifs full-screen playback. Used by the vertical feed
 /// and by the video detail page so only one stream plays at a time.
@@ -9,9 +10,13 @@ final class RedGifsPlayback: ObservableObject {
     @Published private(set) var media: ResolvedMedia?
     @Published private(set) var errorMessage: String?
     @Published private(set) var isResolving = false
+    /// Mirrors of the player model so the page redraws as soon as the stream is ready.
+    @Published private(set) var playerStatus: PlayerViewModel.Status = .idle
+    @Published private(set) var isPlaying = false
 
     private var muted = true
     private var generation = 0
+    private var cancellables = Set<AnyCancellable>()
 
     init() {
         model.onEnded = { [weak model] in
@@ -19,14 +24,28 @@ final class RedGifsPlayback: ObservableObject {
             model.seek(to: 0)
             model.play()
         }
+        model.$status
+            .sink { [weak self] status in
+                Task { @MainActor [weak self] in
+                    self?.playerStatus = status
+                }
+            }
+            .store(in: &cancellables)
+        model.$isPlaying
+            .sink { [weak self] playing in
+                Task { @MainActor [weak self] in
+                    self?.isPlaying = playing
+                }
+            }
+            .store(in: &cancellables)
     }
 
     func isReady(for item: MediaItem) -> Bool {
-        loadedItemID == item.id && media != nil && model.status == .ready
+        loadedItemID == item.id && media != nil && playerStatus == .ready
     }
 
     func isLoading(for item: MediaItem) -> Bool {
-        loadedItemID == item.id && (isResolving || model.status == .loading)
+        loadedItemID == item.id && (isResolving || playerStatus == .loading)
     }
 
     func load(_ item: MediaItem, muted: Bool, force: Bool = false) async {
@@ -47,6 +66,8 @@ final class RedGifsPlayback: ObservableObject {
         self.muted = muted
         media = nil
         errorMessage = nil
+        playerStatus = .loading
+        isPlaying = false
         isResolving = true
         loadedItemID = item.id
         model.tearDown()
@@ -103,6 +124,8 @@ final class RedGifsPlayback: ObservableObject {
         media = nil
         errorMessage = nil
         isResolving = false
+        playerStatus = .idle
+        isPlaying = false
         model.tearDown()
     }
 }
@@ -117,16 +140,25 @@ struct RedGifsReelFeed: View {
     let startID: String?
     let onNearEnd: (() -> Void)?
     let onClose: (() -> Void)?
+    /// Fills the whole screen (watch view) instead of the area below the Feed header.
+    let edgeToEdge: Bool
 
     @StateObject private var playback = RedGifsPlayback()
     @State private var currentID: String?
     @State private var isMuted = true
 
-    init(items: [MediaItem], startID: String? = nil, onNearEnd: (() -> Void)? = nil, onClose: (() -> Void)? = nil) {
+    init(
+        items: [MediaItem],
+        startID: String? = nil,
+        onNearEnd: (() -> Void)? = nil,
+        onClose: (() -> Void)? = nil,
+        edgeToEdge: Bool = false
+    ) {
         self.items = items
         self.startID = startID
         self.onNearEnd = onNearEnd
         self.onClose = onClose
+        self.edgeToEdge = edgeToEdge
         _currentID = State(initialValue: startID)
     }
 
@@ -139,8 +171,8 @@ struct RedGifsReelFeed: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .topLeading) {
+        ZStack(alignment: .topLeading) {
+            GeometryReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(spacing: 0) {
                         ForEach(items) { item in
@@ -159,24 +191,27 @@ struct RedGifsReelFeed: View {
                 }
                 .scrollTargetBehavior(.paging)
                 .scrollPosition(id: $currentID)
+                .scrollIndicators(.hidden)
+                .contentMargins(0, for: .scrollContent)
                 .background(Color.black)
+            }
+            .ignoresSafeArea(edges: edgeToEdge ? Edge.Set.all : Edge.Set())
 
-                if let onClose = onClose {
-                    Button {
-                        playback.tearDown()
-                        onClose()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .background(Color.black.opacity(0.55), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.leading, 12)
-                    .padding(.top, 8)
-                    .accessibilityLabel("Back")
+            if let onClose = onClose {
+                Button {
+                    playback.tearDown()
+                    onClose()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Color.black.opacity(0.55), in: Circle())
                 }
+                .buttonStyle(.plain)
+                .padding(.leading, 12)
+                .padding(.top, 8)
+                .accessibilityLabel("Back")
             }
         }
         .background(Color.black)
@@ -260,7 +295,7 @@ struct RedGifsReelPage: View {
                     }
                 }
 
-            if isCurrent && isReady && !playback.model.isPlaying {
+            if isCurrent && isReady && !playback.isPlaying {
                 Image(systemName: "play.fill")
                     .font(.system(size: 44, weight: .bold))
                     .foregroundStyle(.white.opacity(0.92))
@@ -398,7 +433,8 @@ struct RedGifsWatchView: View {
             onNearEnd: {
                 if request.listing != nil { store.loadMore() }
             },
-            onClose: { dismiss() }
+            onClose: { dismiss() },
+            edgeToEdge: true
         )
         .background(Color.black.ignoresSafeArea())
         .task {

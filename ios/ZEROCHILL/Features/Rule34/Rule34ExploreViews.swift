@@ -1411,13 +1411,24 @@ struct Rule34SubscriptionsView: View {
                     if signedIn {
                         header
                         if artists.isEmpty {
-                            Rule34MessageView(
-                                icon: "person.2",
-                                title: "No subscriptions yet",
-                                message: "Follow artists on Rule34Video, then tap Sync to see them here.",
-                                retryTitle: "Sync now",
-                                retry: { Task { await accounts.sync("rule34video") } }
-                            )
+                            if syncing {
+                                VStack(spacing: 10) {
+                                    ProgressView().controlSize(.large).tint(.white)
+                                    Text("Syncing your subscriptions…")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(Rule34Style.muted)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 40)
+                            } else {
+                                Rule34MessageView(
+                                    icon: "person.2",
+                                    title: "No subscriptions yet",
+                                    message: "Follow artists on Rule34Video, then tap Sync to see them here.",
+                                    retryTitle: "Sync now",
+                                    retry: { Task { await accounts.sync("rule34video") } }
+                                )
+                            }
                         } else {
                             LazyVStack(spacing: 8) {
                                 ForEach(artists) { artist in
