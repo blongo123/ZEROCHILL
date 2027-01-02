@@ -771,13 +771,13 @@ struct Rule34ForYouView: View {
                     .foregroundStyle(.white)
                 Spacer(minLength: 0)
                 if let total = taste.totalActions {
-                    Text(Rule34Format.full(total) + " things you did")
+                    Text(tasteTotalText(total))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Rule34Style.muted)
                 }
             }
-            if let subs = taste.subscriptions, let likes = taste.likes, let favs = taste.favourites {
-                Text("From " + Rule34Format.full(subs) + " subscriptions, " + Rule34Format.full(likes) + " likes and " + Rule34Format.full(favs) + " favourites.")
+            if let summary = tasteSummaryText(taste) {
+                Text(summary)
                     .font(.system(size: 12))
                     .foregroundStyle(Rule34Style.titleText.opacity(0.85))
                     .fixedSize(horizontal: false, vertical: true)
@@ -797,6 +797,21 @@ struct Rule34ForYouView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(Rule34Style.accentLight.opacity(0.7), lineWidth: 1)
         )
+    }
+
+    private func tasteTotalText(_ total: Int) -> String {
+        let count = Rule34Format.full(total)
+        return "\(count) things you did"
+    }
+
+    private func tasteSummaryText(_ taste: Rule34TasteSummary) -> String? {
+        guard let subs = taste.subscriptions, let likes = taste.likes, let favs = taste.favourites else {
+            return nil
+        }
+        let subsText = Rule34Format.full(subs)
+        let likesText = Rule34Format.full(likes)
+        let favsText = Rule34Format.full(favs)
+        return "From \(subsText) subscriptions, \(likesText) likes and \(favsText) favourites."
     }
 
     private func tastePill(_ pill: Rule34TastePill) -> some View {
