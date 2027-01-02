@@ -4,6 +4,7 @@ import SwiftSoup
 /// Sort choices for the R34V tab. These match the Rule34Video site filter list.
 enum Rule34Sort: String, CaseIterable, Identifiable, Hashable {
     case relevance
+    case bestMatch
     case latest
     case popular
     case top
@@ -21,6 +22,7 @@ enum Rule34Sort: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .relevance: return "Most relevant"
+        case .bestMatch: return "Best match"
         case .latest: return "Newest"
         case .popular: return "Most Viewed"
         case .top: return "Top Rated"
@@ -33,6 +35,7 @@ enum Rule34Sort: String, CaseIterable, Identifiable, Hashable {
     var buttonTitle: String {
         switch self {
         case .relevance: return "Most relevant"
+        case .bestMatch: return "Best match"
         case .latest: return "Newest"
         case .popular: return "Most viewed"
         case .top: return "Top rated"
@@ -44,7 +47,7 @@ enum Rule34Sort: String, CaseIterable, Identifiable, Hashable {
     /// Value used by the site's ?sort_by= query parameter.
     var queryValue: String {
         switch self {
-        case .relevance: return ""
+        case .relevance, .bestMatch: return ""
         case .latest: return "post_date"
         case .popular: return "video_viewed"
         case .top: return "rating"
@@ -55,11 +58,28 @@ enum Rule34Sort: String, CaseIterable, Identifiable, Hashable {
 
     var path: String {
         switch self {
-        case .relevance, .latest, .longest, .random: return "latest-updates"
+        case .relevance, .bestMatch, .latest, .longest, .random: return "latest-updates"
         case .popular: return "most-popular"
         case .top: return "top-rated"
         }
     }
+}
+
+/// One taste pill from the Rule34Video For you "Your taste" card.
+struct Rule34TastePill: Identifiable, Hashable {
+    let id: String
+    let letter: String
+    let name: String
+    let detail: String
+}
+
+/// Summary of the signed-in Rule34Video taste used for For you recommendations.
+struct Rule34TasteSummary: Hashable {
+    var totalActions: Int?
+    var subscriptions: Int?
+    var likes: Int?
+    var favourites: Int?
+    var pills: [Rule34TastePill] = []
 }
 
 /// One category, artist or tag link found on a Rule34Video video page.
@@ -318,6 +338,61 @@ final class Rule34VideoSource: SourceAdapter {
         return urls
     }
 
+    /// Candidate links for page 2 and later of a member-zone page
+    /// (favourites use ?from_fav_videos=N, videos use ?from_videos=N).
+    static func memberPageCandidates(base: String, page: Int) -> [String] {
+        guard page > 1 else { return [base] }
+        guard var components = URLComponents(string: base) else { return [base] }
+        var urls: [String] = []
+        for name in ["from_fav_videos", "from_videos", "from_subscriptions", "from_members", "from", "page"] {
+            var copy = components
+            var items = copy.queryItems ?? []
+            items.removeAll { $0.name == "from_fav_videos" || $0.name == "from_videos" || $0.name == "from_subscriptions" || $0.name == "from_members" || $0.name == "from" || $0.name == "page" }
+            items.append(URLQueryItem(name: name, value: String(page)))
+            copy.queryItems = items
+            if let value = copy.url?.absoluteString, !urls.contains(value) {
+                urls.append(value)
+            }
+        }
+        let path = components.path.hasSuffix("/") ? components.path : components.path + "/"
+        components.path = path + String(page) + "/"
+        var items = components.queryItems ?? []
+        items.removeAll { $0.name == "from_fav_videos" || $0.name == "from_videos" || $0.name == "from_subscriptions" || $0.name == "from_members" || $0.name == "from" || $0.name == "page" }
+        components.queryItems = items.isEmpty ? nil : items
+        if let value = components.url?.absoluteString, !urls.contains(value) {
+            urls.append(value)
+        }
+        return urls
+    }
+
+    /// First anchor whose rel tokens include "next" (the site uses rel="next nofollow").
+    static func nextAnchor(in doc: Document, root: Element? = nil, allowDocumentFallback: Bool = false) -> Element? {
+        let scope: Element = root ?? doc
+        for anchor in HTML.select(scope, "a[rel][href]") {
+            let tokens = HTML.attr(anchor, "rel").lowercased().split(whereSeparator: { $0.isWhitespace })
+            if tokens.contains("next") { return anchor }
+        }
+        if allowDocumentFallback, root != nil {
+            for anchor in HTML.select(doc, "nav.fs-pager a[rel][href]") {
+                let tokens = HTML.attr(anchor, "rel").lowercased().split(whereSeparator: { $0.isWhitespace })
+                if tokens.contains("next") { return anchor }
+            }
+        }
+        return nil
+    }
+
+    /// The rel="next" link on a Rule34Video listing, member or pager page.
+    static func nextPageURL(from html: String, baseURL: String) -> String? {
+        guard let doc = HTML.document(html, baseURL: baseURL), let base = URL(string: baseURL) else { return nil }
+        guard let anchor = nextAnchor(in: doc) else { return nil }
+        if HTML.hasAttr(anchor, "disabled") { return nil }
+        let href = HTML.absURL(anchor, "href", base: base) ?? HTML.attr(anchor, "href")
+        guard let url = URL(string: href), let host = url.host?.lowercased(), host.contains("rule34video.com") else { return nil }
+        let path = url.path.lowercased()
+        guard !path.contains("login") && !path.contains("signup") else { return nil }
+        return url.absoluteString
+    }
+
     /// Request headers with the saved Rule34Video account cookies.
     private func accountHeaders(cookie: String, referer: String? = nil) -> [String: String] {
         var headers = requestHeaders()
@@ -350,11 +425,12 @@ final class Rule34VideoSource: SourceAdapter {
     func accountFavourites(page: Int, sort: Rule34Sort = .latest) async throws -> MediaPostPage {
         let safePage = max(1, page)
         var baseURL = base + "/my/favourites/videos/"
-        if sort != .relevance, sort != .latest {
+        if sort != .relevance, sort != .bestMatch, sort != .latest {
             baseURL += "?sort_by=" + sort.queryValue
         }
         var lastError: Error = SourceError.parsing("Rule34Video favourites")
-        for candidate in Rule34VideoSource.pageCandidates(base: baseURL, page: safePage) {
+        let candidates = safePage <= 1 ? [baseURL] : Rule34VideoSource.memberPageCandidates(base: baseURL, page: safePage)
+        for candidate in candidates {
             do {
                 let result = try await accountFetchHTML(candidate)
                 let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
@@ -388,7 +464,8 @@ final class Rule34VideoSource: SourceAdapter {
                 let posts = Rule34VideoSource.parseCards(from: result.html, baseURL: result.finalURL.absoluteString)
                 if safePage > 1 && posts.isEmpty { continue }
                 let info = Rule34VideoSource.parsePageInfo(from: result.html, page: safePage, posts: posts)
-                return MediaPostPage(posts: posts, hasMore: info.hasMore && !posts.isEmpty, total: info.total, totalPages: info.totalPages, notice: info.notice)
+                let taste = Rule34VideoSource.parseForYouTaste(from: result.html)
+                return MediaPostPage(posts: posts, hasMore: info.hasMore && !posts.isEmpty, total: info.total, totalPages: info.totalPages, notice: info.notice, taste: taste)
             } catch {
                 lastError = error
                 if let sourceError = error as? SourceError, case .blocked = sourceError { throw error }
@@ -720,7 +797,13 @@ final class Rule34VideoSource: SourceAdapter {
                 sourceName: "R34V",
                 durationSeconds: duration,
                 aspectRatio: 16.0 / 9.0,
-                views: views
+                views: views,
+                ratingPercent: rating,
+                ratingVotes: ratingVotes,
+                comments: comments,
+                addedText: addedText,
+                isHD: isHD,
+                previewURL: previewURL
             )
             let post = MediaPost(
                 id: postID,
@@ -743,7 +826,172 @@ final class Rule34VideoSource: SourceAdapter {
             )
             posts.append(post)
         }
+        for card in HTML.select(doc, "div.item.ma-v") {
+            guard let post = parseMemberCard(card, base: base) else { continue }
+            let videoID = post.id.replacingOccurrences(of: "rule34video|post|", with: "")
+            guard seen.insert(videoID).inserted else { continue }
+            posts.append(post)
+        }
         return posts
+    }
+
+    /// Parses one member-zone card (favourites, subscriptions, member videos).
+    private static func parseMemberCard(_ card: Element, base: URL?) -> MediaPost? {
+        let link = HTML.first(card, "a.ma-thumb") ?? HTML.first(card, "a.ma-v__t") ?? HTML.first(card, "a[href]")
+        var href = HTML.absURL(link, "href", base: base) ?? ""
+        if href.isEmpty || !href.contains("/video/") {
+            let raw = HTML.attr(card, "data-url")
+            if !raw.isEmpty { href = normalizeURL(raw, base: base) ?? href }
+        }
+        guard let pageURL = URL(string: href), pageURL.path.contains("/video/") else { return nil }
+        var videoID = HTML.attr(card, "data-video-card-id")
+        if videoID.isEmpty { videoID = HTML.attr(card, "data-id") }
+        if videoID.isEmpty {
+            videoID = Regex.firstMatch("/video/(\\d+)", in: pageURL.path) ?? pageURL.lastPathComponent
+        }
+        guard !videoID.isEmpty else { return nil }
+
+        var title = HTML.text(HTML.first(card, ".ma-v__t"))
+        if title.isEmpty { title = HTML.attr(card, "data-title") }
+        if title.isEmpty { title = HTML.attr(link, "title") }
+        if title.isEmpty { title = "Rule34Video #" + videoID }
+
+        let img = HTML.first(card, "img.thumb") ?? HTML.first(card, "img")
+        var thumb = HTML.absURL(img, "data-rd-src", base: base)
+            ?? HTML.absURL(img, "data-original", base: base)
+            ?? HTML.absURL(img, "data-rd-jpg", base: base)
+            ?? HTML.absURL(img, "data-src", base: base)
+            ?? HTML.absURL(img, "src", base: base)
+        if let value = thumb, value.hasPrefix("data:") { thumb = nil }
+
+        var duration = parseDuration(HTML.text(HTML.first(card, ".ma-dur")))
+        if duration == nil, let raw = Double(HTML.attr(card, "data-dur")), raw > 0 { duration = raw }
+
+        var views: Int?
+        var rating: Int?
+        var comments: Int?
+        var addedText: String?
+        var metaTexts = HTML.select(card, ".ma-v__m span").map { HTML.text($0) }
+        if metaTexts.isEmpty { metaTexts = HTML.select(card, ".ma-v__m").map { HTML.text($0) } }
+        for rawText in metaTexts {
+            let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let lower = text.lowercased()
+            if text.contains("%") {
+                if rating == nil, let raw = Regex.firstMatch("([0-9]+)%", in: text), let value = Int(raw) { rating = value }
+            } else if lower.contains("view") {
+                if views == nil { views = parseCompactCount(text) }
+            } else if lower.contains("comment") {
+                if comments == nil { comments = parseCompactCount(text) }
+            } else if lower.contains("ago") || lower.contains("today") || lower.contains("yesterday") || Regex.matches("\\b(19|20)[0-9]{2}\\b", in: text) {
+                if addedText == nil { addedText = text }
+            }
+        }
+        if views == nil { views = parseCompactCount(HTML.attr(card, "data-views")) }
+        if views == nil { views = parseCardViews(card) }
+        if rating == nil, let raw = Double(HTML.attr(card, "data-rating")), raw > 0 {
+            rating = raw <= 5 ? Int((raw * 20).rounded()) : Int(raw.rounded())
+        }
+        if addedText == nil { addedText = parseCardAddedText(card) }
+        if comments == nil { comments = parseCardComments(card) }
+        let isHD = HTML.first(card, ".ma-hd") != nil || HTML.first(card, ".quality") != nil
+        let previewURL = HTML.absURL(link, "data-preview", base: base)
+            ?? HTML.absURL(HTML.first(card, ".img"), "data-preview", base: base)
+        let page = pageURL.absoluteString
+        let media = MediaItem(
+            id: "rule34video|media|" + videoID,
+            title: title,
+            thumbnailURL: thumb,
+            pageURL: page,
+            kind: .video,
+            sourceID: "rule34video",
+            sourceName: "R34V",
+            durationSeconds: duration,
+            aspectRatio: 16.0 / 9.0,
+            views: views,
+            ratingPercent: rating,
+            comments: comments,
+            addedText: addedText,
+            isHD: isHD,
+            previewURL: previewURL
+        )
+        return MediaPost(
+            id: "rule34video|post|" + videoID,
+            sourceID: "rule34video",
+            sourceName: "R34V",
+            title: title,
+            text: "",
+            pageURL: page,
+            tags: [],
+            media: [media],
+            durationSeconds: duration,
+            popularity: views,
+            views: views,
+            ratingPercent: rating,
+            addedText: addedText,
+            comments: comments,
+            isHD: isHD,
+            previewURL: previewURL
+        )
+    }
+
+    /// Reads the "Your taste" card from the signed-in Rule34Video For you page.
+    static func parseForYouTaste(from html: String) -> Rule34TasteSummary? {
+        guard let doc = HTML.document(html, baseURL: "https://rule34video.com/") else { return nil }
+        var summary = Rule34TasteSummary()
+        let bodyText = HTML.text(doc)
+        if let range = bodyText.range(of: "things you did", options: .caseInsensitive) {
+            let start = bodyText.index(range.lowerBound, offsetBy: -40, limitedBy: bodyText.startIndex) ?? bodyText.startIndex
+            let end = bodyText.index(range.upperBound, offsetBy: 150, limitedBy: bodyText.endIndex) ?? bodyText.endIndex
+            let snippet = String(bodyText[start..<end])
+            if let raw = Regex.firstMatch("From\\s+([0-9,]+)\\s+things you did", in: snippet) {
+                summary.totalActions = Int(raw.replacingOccurrences(of: ",", with: ""))
+            }
+            if let raw = Regex.firstMatch("things you did:\\s*([0-9,]+)\\s+subscriptions?", in: snippet) {
+                summary.subscriptions = Int(raw.replacingOccurrences(of: ",", with: ""))
+            }
+            if let raw = Regex.firstMatch("([0-9,]+)\\s+likes?", in: snippet) {
+                summary.likes = Int(raw.replacingOccurrences(of: ",", with: ""))
+            }
+            if let raw = Regex.firstMatch("([0-9,]+)\\s+(?:favourites?|favorites?)", in: snippet) {
+                summary.favourites = Int(raw.replacingOccurrences(of: ",", with: ""))
+            }
+        }
+        let inside = HTML.select(doc, "[data-fy-taste-list] .rec-pill")
+        let candidates = inside.isEmpty ? HTML.select(doc, ".rec-pill") : inside
+        var pills: [Rule34TastePill] = []
+        var seen = Set<String>()
+        for pill in candidates {
+            let className = HTML.attr(pill, "class")
+            if className.contains("rec-pill--ctl") { continue }
+            let name = HTML.attr(pill, "data-fy-name")
+            guard !name.isEmpty else { continue }
+            let kindRaw = HTML.attr(pill, "data-fy-t").lowercased()
+            var letter: String
+            switch kindRaw {
+            case "tag": letter = "T"
+            case "category": letter = "C"
+            case "artist": letter = "A"
+            case "channel": letter = "Ch"
+            default: letter = "T"
+            }
+            let kindText = HTML.text(HTML.first(pill, ".rec-kind"))
+            if !kindText.isEmpty { letter = kindText }
+            var detail = HTML.text(pill)
+            if !kindText.isEmpty { detail = detail.replacingOccurrences(of: kindText, with: "") }
+            detail = detail.replacingOccurrences(of: name, with: "")
+            detail = detail.replacingOccurrences(of: "×", with: "")
+            detail = detail.replacingOccurrences(of: "Muted", with: "")
+            detail = detail.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            if detail.count > 40 { detail = String(detail.prefix(40)) }
+            let key = kindRaw + "|" + name.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            pills.append(Rule34TastePill(id: key, letter: letter, name: name, detail: detail))
+            if pills.count >= 14 { break }
+        }
+        summary.pills = pills
+        if summary.totalActions == nil && summary.pills.isEmpty { return nil }
+        return summary
     }
 
     private static func parseCardViews(_ card: Element) -> Int? {
@@ -790,6 +1038,7 @@ final class Rule34VideoSource: SourceAdapter {
         var total: Int?
         var totalPages: Int?
         var notice: String?
+        var hasNextLink = false
         if let doc = HTML.document(html, baseURL: "https://rule34video.com/") {
             if let fs = HTML.first(doc, "div.fs-ui.fs-list") {
                 let totalRaw = HTML.attr(fs, "data-total").replacingOccurrences(of: ",", with: "")
@@ -797,22 +1046,38 @@ final class Rule34VideoSource: SourceAdapter {
                 if let value = Int(totalRaw), value > 0 { total = value }
                 if let value = Int(pagesRaw), value > 0 { totalPages = value }
             }
+            if total == nil, let block = HTML.first(doc, "[data-rdm-total]") {
+                let raw = HTML.attr(block, "data-rdm-total").replacingOccurrences(of: ",", with: "")
+                if let value = Int(raw), value > 0 { total = value }
+            }
+            if totalPages == nil, let jump = HTML.first(doc, "[data-rd-jump-pages]") {
+                let raw = HTML.attr(jump, "data-rd-jump-pages").replacingOccurrences(of: ",", with: "")
+                if let value = Int(raw), value > 0 { totalPages = value }
+            }
             if total == nil {
                 let results = HTML.text(HTML.first(doc, "span.total_results"))
                 let digits = results.filter { $0.isNumber }
                 if let value = Int(digits), value > 0 { total = value }
             }
+            if total == nil {
+                let results = HTML.text(HTML.first(doc, ".ma-count"))
+                let digits = results.filter { $0.isNumber }
+                if let value = Int(digits), value > 0 { total = value }
+            }
+            hasNextLink = nextAnchor(in: doc) != nil
             let noticeText = HTML.text(HTML.first(doc, "#emergency-response-opt .txt"))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !noticeText.isEmpty { notice = noticeText }
         }
         let hasMore: Bool
         if let pages = totalPages, pages > 0 {
-            hasMore = page < pages
+            hasMore = page < pages || hasNextLink
+        } else if hasNextLink {
+            hasMore = true
         } else {
             hasMore = !posts.isEmpty && posts.count >= 20
         }
-        return MediaPostPage(posts: posts, hasMore: hasMore, total: total, totalPages: totalPages, notice: notice)
+        return MediaPostPage(posts: posts, hasMore: hasMore && !posts.isEmpty, total: total, totalPages: totalPages, notice: notice)
     }
 
     /// Parses the Trendding searches, Top Categories and Top Artists blocks on the site search screen.

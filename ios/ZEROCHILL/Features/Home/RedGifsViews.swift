@@ -251,11 +251,12 @@ struct RedGifsListingView: View {
     @EnvironmentObject private var theme: AppTheme
     @ObservedObject private var accounts = SourceAccountStore.shared
     @StateObject private var store = RedGifsListingStore()
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var watch: RedGifsWatchRequest?
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 6),
-        GridItem(.flexible(), spacing: 6)
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: sizeClass == .regular ? 10 : 6), count: sizeClass == .regular ? 4 : 2)
+    }
 
     private var creatorItem: CreatorItem? {
         guard case .creator(let username) = listing.kind else { return nil }
@@ -289,6 +290,10 @@ struct RedGifsListingView: View {
         .toolbar(.hidden, for: .navigationBar)
         .task(id: listing) {
             await store.configure(listing)
+        }
+        .fullScreenCover(item: $watch) { request in
+            RedGifsWatchView(request: request)
+                .environmentObject(theme)
         }
     }
 
@@ -389,7 +394,15 @@ struct RedGifsListingView: View {
         } else {
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(store.items) { item in
-                    NavigationLink(value: RedGifsRoute.detail(item)) {
+                    Button {
+                        theme.tapFeedback()
+                        watch = RedGifsWatchRequest(
+                            listing: listing,
+                            order: store.order,
+                            items: store.items,
+                            startItem: item
+                        )
+                    } label: {
                         RedGifsGridCard(item: item)
                     }
                     .buttonStyle(.plain)
@@ -859,12 +872,13 @@ struct RedGifsDetailView: View {
 struct RedGifsLikesView: View {
     @EnvironmentObject private var theme: AppTheme
     @ObservedObject private var accounts = SourceAccountStore.shared
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var loginSource: SourceLoginDescriptor?
+    @State private var watch: RedGifsWatchRequest?
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 6),
-        GridItem(.flexible(), spacing: 6)
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: sizeClass == .regular ? 10 : 6), count: sizeClass == .regular ? 4 : 2)
+    }
 
     private var signedIn: Bool { accounts.isSignedIn("redgifs") }
     private var syncing: Bool { accounts.isSyncing("redgifs") }
@@ -887,7 +901,15 @@ struct RedGifsLikesView: View {
                         } else {
                             LazyVGrid(columns: columns, spacing: 10) {
                                 ForEach(items) { item in
-                                    NavigationLink(value: RedGifsRoute.detail(item)) {
+                                    Button {
+                                        theme.tapFeedback()
+                                        watch = RedGifsWatchRequest(
+                                            listing: nil,
+                                            order: nil,
+                                            items: items,
+                                            startItem: item
+                                        )
+                                    } label: {
                                         RedGifsGridCard(item: item)
                                     }
                                     .buttonStyle(.plain)
@@ -906,6 +928,10 @@ struct RedGifsLikesView: View {
         }
         .background(RedGifsStyle.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+        .fullScreenCover(item: $watch) { request in
+            RedGifsWatchView(request: request)
+                .environmentObject(theme)
+        }
         .sheet(item: $loginSource, onDismiss: {
             Task { await accounts.sync("redgifs") }
         }) { source in

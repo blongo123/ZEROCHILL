@@ -691,13 +691,12 @@ struct Rule34IndexView: View {
     let content: Rule34PagedContent
 
     @EnvironmentObject private var theme: AppTheme
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @StateObject private var store = Rule34PagedStore()
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: sizeClass == .regular ? 4 : 3)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -811,11 +810,11 @@ struct Rule34ListingView: View {
     @State private var showFilter = false
     @State private var pendingSearch = ""
     @State private var searchPresented = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: sizeClass == .regular ? 4 : 2)
+    }
 
     private var listingTitle: String {
         if store.posts.isEmpty { return title }
@@ -970,11 +969,11 @@ struct Rule34VideoDetailView: View {
     @State private var didLoad = false
     @State private var selectedTab = 0
     @State private var showSaveSheet = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: sizeClass == .regular ? 4 : 2)
+    }
 
     init(post: MediaPost) {
         self.initialPost = post

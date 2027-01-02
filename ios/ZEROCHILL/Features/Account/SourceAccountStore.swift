@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import WebKit
+import SwiftSoup
 
 /// One source that offers an account login for syncing favorites and creators.
 struct SourceLoginDescriptor: Identifiable, Hashable {
@@ -114,6 +115,7 @@ final class SourceAccountStore: ObservableObject {
         static let tabCreators = "zc.sourceAccounts.tabCreators"
         static let tabLiked = "zc.sourceAccounts.tabLiked"
         static let migratedOutOfLibrary = "zc.sourceAccounts.migratedOutOfLibrary"
+        static let syncVersion = "zc.sourceAccounts.syncVersion"
     }
 
     private static let userAgent = mobileUserAgent
@@ -574,6 +576,13 @@ final class SourceAccountStore: ObservableObject {
         lastRestore = Date()
         isRestoring = true
         defer { isRestoring = false }
+        let currentSyncVersion = 2
+        if UserDefaults.standard.integer(forKey: Keys.syncVersion) < currentSyncVersion {
+            for source in Self.sources where source.id == "rule34video" && signedInIDs.contains(source.id) && !syncingIDs.contains(source.id) {
+                await sync(source.id)
+            }
+            UserDefaults.standard.set(currentSyncVersion, forKey: Keys.syncVersion)
+        }
         for source in Self.sources where !signedInIDs.contains(source.id) && !syncingIDs.contains(source.id) {
             let cookie = await cookieHeader(for: source.cookieDomains)
             guard !cookie.isEmpty else { continue }
@@ -1148,6 +1157,167 @@ final class SourceAccountStore: ObservableObject {
 
     // MARK: - Rule34Video import
 
+    private func fetchRule34CardsPage(
+        candidates: [String],
+        headers: [String: String],
+        userAgent: String
+    ) async -> (html: String, finalURL: URL, posts: [MediaPost])? {
+        var tried = Set<String>()
+        for candidate in candidates where tried.insert(candidate).inserted {
+            guard let result = try? await fetch(candidate, headers: headers, userAgent: userAgent), result.status == 200 else { continue }
+            let finalURL = result.finalURL.absoluteString
+            let lower = finalURL.lowercased()
+            if lower.contains("login") || lower.contains("signup") { continue }
+            let html = String(data: result.data, encoding: .utf8) ?? ""
+            if html.contains("id=\"login_pass\"") || html.contains("id='login_pass'") { continue }
+            let posts = Rule34VideoSource.parseCards(from: html, baseURL: finalURL)
+            if !posts.isEmpty { return (html, result.finalURL, posts) }
+        }
+        return nil
+    }
+
+    private func fetchRule34HTMLPage(
+        candidates: [String],
+        headers: [String: String],
+        userAgent: String
+    ) async -> (html: String, finalURL: URL)? {
+        var tried = Set<String>()
+        for candidate in candidates where tried.insert(candidate).inserted {
+            guard let result = try? await fetch(candidate, headers: headers, userAgent: userAgent), result.status == 200 else { continue }
+            let finalURL = result.finalURL.absoluteString
+            let lower = finalURL.lowercased()
+            if lower.contains("login") || lower.contains("signup") { continue }
+            let html = String(data: result.data, encoding: .utf8) ?? ""
+            if html.contains("id=\"login_pass\"") || html.contains("id='login_pass'") { continue }
+            return (html, result.finalURL)
+        }
+        return nil
+    }
+
+    private func parseRule34Creators(
+        from html: String,
+        baseURL: String,
+        currentMemberID: String?
+    ) -> (creators: [CreatorItem], expectedTotal: Int?, nextURL: String?) {
+        guard let doc = HTML.document(html, baseURL: baseURL), let base = URL(string: baseURL) else {
+            return ([], nil, nil)
+        }
+        var expectedTotal: Int?
+        let pageText = HTML.text(doc)
+        if let raw = Regex.firstMatch("Members\\s*\\(\\s*([0-9,]+)\\s*\\)", in: pageText) {
+            expectedTotal = Int(raw.replacingOccurrences(of: ",", with: ""))
+        }
+        if expectedTotal == nil, let raw = Regex.firstMatch("Subscriptions\\s*\\(\\s*([0-9,]+)\\s*\\)", in: pageText) {
+            expectedTotal = Int(raw.replacingOccurrences(of: ",", with: ""))
+        }
+        let membersBlock = HTML.first(doc, "#list_members_subscriptions_my_subscriptions")
+            ?? HTML.select(doc, "[data-rdm-list]").first { HTML.attr($0, "data-rdm-list").lowercased().contains("subscription") }
+        if expectedTotal == nil, let block = membersBlock {
+            let raw = HTML.attr(block, "data-rdm-total").replacingOccurrences(of: ",", with: "")
+            expectedTotal = Int(raw)
+        }
+        if expectedTotal == nil, let block = HTML.first(doc, "[data-rdm-total]") {
+            let raw = HTML.attr(block, "data-rdm-total").replacingOccurrences(of: ",", with: "")
+            expectedTotal = Int(raw)
+        }
+        var nextURL: String?
+        if let anchor = Rule34VideoSource.nextAnchor(in: doc, root: membersBlock) {
+            nextURL = HTML.absURL(anchor, "href", base: base)
+        }
+        let subsPager = HTML.select(doc, "nav.fs-pager[data-rd-jump-base]").first {
+            let base = HTML.attr($0, "data-rd-jump-base").lowercased()
+            return base.contains("subscription") || base.contains("member")
+        }
+        if nextURL == nil, let pager = subsPager {
+            if let anchor = Rule34VideoSource.nextAnchor(in: doc, root: pager) {
+                nextURL = HTML.absURL(anchor, "href", base: base)
+            }
+            if nextURL == nil {
+                let baseJump = HTML.attr(pager, "data-rd-jump-base")
+                let nextPage = (Int(HTML.attr(pager, "data-rd-jump-page")) ?? 1) + 1
+                let pages = Int(HTML.attr(pager, "data-rd-jump-pages")) ?? 0
+                if !baseJump.isEmpty, pages == 0 || nextPage <= pages {
+                    let query = baseJump.hasPrefix("?") ? String(baseJump.dropFirst()) : baseJump
+                    let parts = query.split(separator: "=", maxSplits: 1).map(String.init)
+                    let name = parts.first ?? "from_subscriptions"
+                    let path = base.path.hasSuffix("/") ? base.path : base.path + "/"
+                    var components = URLComponents()
+                    components.scheme = base.scheme
+                    components.host = base.host
+                    components.path = path
+                    components.queryItems = [URLQueryItem(name: name, value: String(nextPage))]
+                    nextURL = components.url?.absoluteString
+                }
+            }
+        }
+        let blockedNames: Set<String> = ["unsubscribe", "subscribe", "unfollow", "follow", "following", "members", "artists", "artist", "channel", "model", "more", "videos", "new videos"]
+        var creators: [CreatorItem] = []
+        var indexByKey: [String: Int] = [:]
+        let container: Element
+        if let membersBlock = membersBlock {
+            container = membersBlock
+        } else {
+            container = doc
+        }
+        for anchor in HTML.select(container, "a[href]") {
+            let rawHref = HTML.absURL(anchor, "href", base: base) ?? HTML.attr(anchor, "href")
+            guard !rawHref.isEmpty, let url = URL(string: rawHref) else { continue }
+            let host = (url.host ?? "").lowercased()
+            guard host == "rule34video.com" || host.hasSuffix(".rule34video.com") else { continue }
+            let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+            guard parts.count >= 2, ["members", "models", "channels"].contains(parts[0]) else { continue }
+            let section = parts[0]
+            let slug = parts[1]
+            guard !slug.isEmpty else { continue }
+            if section == "members" {
+                guard slug.allSatisfy({ $0.isNumber }) else { continue }
+                if let me = currentMemberID, slug == me { continue }
+            }
+            let page = "https://rule34video.com/" + section + "/" + slug + "/"
+            let key = section + "|" + slug.lowercased()
+            let rawLabel = HTML.text(anchor)
+            var rawName = rawLabel
+                .split(whereSeparator: { $0.isWhitespace })
+                .filter { !blockedNames.contains($0.lowercased()) }
+                .joined(separator: " ")
+            if rawName.count > 60 || blockedNames.contains(rawName.lowercased()) { rawName = "" }
+            let imgEl = HTML.first(anchor, "img")
+            if rawName.isEmpty, let img = imgEl {
+                let alt = HTML.attr(img, "alt")
+                if !alt.isEmpty, alt.count <= 60, !blockedNames.contains(alt.lowercased()) { rawName = alt }
+            }
+            let fallback = slug.replacingOccurrences(of: "-", with: " ").capitalized
+            let avatar = HTML.absURL(imgEl, "data-rd-src", base: base)
+                ?? HTML.absURL(imgEl, "data-original", base: base)
+                ?? HTML.absURL(imgEl, "data-src", base: base)
+                ?? HTML.absURL(imgEl, "src", base: base)
+            if let existing = indexByKey[key] {
+                var creator = creators[existing]
+                if !rawName.isEmpty && (creator.name == fallback || creator.name.lowercased() == slug.lowercased() || creator.name.isEmpty) {
+                    creator.name = rawName
+                }
+                if let avatar = avatar, (creator.avatarURL ?? "").isEmpty { creator.avatarURL = avatar }
+                creators[existing] = creator
+            } else {
+                let item = CreatorItem(
+                    name: rawName.isEmpty ? fallback : rawName,
+                    handle: slug,
+                    avatarURL: avatar,
+                    pageURL: page,
+                    sourceID: "rule34video",
+                    sourceName: "R34V"
+                )
+                indexByKey[key] = creators.count
+                creators.append(item)
+            }
+        }
+        return (creators, expectedTotal, nextURL)
+    }
+
+    private func rule34CreatorKey(_ creator: CreatorItem) -> String {
+        creator.pageURL.lowercased()
+    }
+
     private func importRule34Video() async throws -> SourceSyncOutcome {
         let cookie = await cookieHeader(for: ["rule34video.com"])
         guard !cookie.isEmpty else { return .notSignedIn() }
@@ -1184,8 +1354,11 @@ final class SourceAccountStore: ObservableObject {
                 profile = Rule34VideoSource.parseProfile(from: myHTML, baseURL: my.finalURL.absoluteString, memberID: id)
             }
         }
+
+        // Favourites: follow rel="next" and the member-zone pager until every page is read.
         var items: [MediaItem] = []
         var seenItems = Set<String>()
+        var loadedFavourites = false
         let favouriteBases: [String]
         if let id = memberID {
             favouriteBases = [
@@ -1195,17 +1368,14 @@ final class SourceAccountStore: ObservableObject {
         } else {
             favouriteBases = ["https://rule34video.com/my/favourites/videos/"]
         }
-        var loadedFavourites = false
         for baseURL in favouriteBases where !loadedFavourites {
-            guard let firstPage = try? await fetch(baseURL, headers: headers, userAgent: userAgent), firstPage.status == 200 else { continue }
-            let firstHTML = String(data: firstPage.data, encoding: .utf8) ?? ""
-            if firstHTML.contains("id=\"login_pass\"") || firstPage.finalURL.absoluteString.lowercased().contains("login") { continue }
-            let firstPosts = Rule34VideoSource.parseCards(from: firstHTML, baseURL: firstPage.finalURL.absoluteString)
-            if firstPosts.isEmpty { continue }
+            guard let first = await fetchRule34CardsPage(candidates: [baseURL], headers: headers, userAgent: userAgent) else { continue }
             loadedFavourites = true
             var page = 1
-            var posts = firstPosts
-            while page <= 4 {
+            var posts = first.posts
+            var pageHTML = first.html
+            var pageFinalURL = first.finalURL.absoluteString
+            while page <= 40 {
                 var freshOnPage = 0
                 for post in posts {
                     if let media = post.primaryMedia, seenItems.insert(media.id).inserted {
@@ -1213,54 +1383,71 @@ final class SourceAccountStore: ObservableObject {
                         freshOnPage += 1
                     }
                 }
-                if freshOnPage == 0 || page == 4 { break }
-                page += 1
-                var nextPosts: [MediaPost] = []
-                for candidate in Rule34VideoSource.pageCandidates(base: baseURL, page: page) {
-                    guard let next = try? await fetch(candidate, headers: headers, userAgent: userAgent), next.status == 200 else { continue }
-                    let nextHTML = String(data: next.data, encoding: .utf8) ?? ""
-                    if nextHTML.contains("id=\"login_pass\"") { continue }
-                    let parsed = Rule34VideoSource.parseCards(from: nextHTML, baseURL: next.finalURL.absoluteString)
-                    if !parsed.isEmpty {
-                        nextPosts = parsed
+                if freshOnPage == 0 || page == 40 { break }
+                let nextPage = page + 1
+                var candidates: [String] = []
+                if let next = Rule34VideoSource.nextPageURL(from: pageHTML, baseURL: pageFinalURL), !candidates.contains(next) {
+                    candidates.append(next)
+                }
+                for candidate in Rule34VideoSource.memberPageCandidates(base: baseURL, page: nextPage) where !candidates.contains(candidate) {
+                    candidates.append(candidate)
+                }
+                guard let next = await fetchRule34CardsPage(candidates: candidates, headers: headers, userAgent: userAgent) else { break }
+                posts = next.posts
+                pageHTML = next.html
+                pageFinalURL = next.finalURL.absoluteString
+                page = nextPage
+            }
+        }
+
+        // Subscriptions: read every page of the Members list until all followed artists are collected.
+        var creators: [CreatorItem] = []
+        var seenCreatorKeys = Set<String>()
+        var expectedTotal: Int?
+        let subsBase = "https://rule34video.com/my/subscriptions/"
+        if let firstSubs = await fetchRule34HTMLPage(candidates: [subsBase], headers: headers, userAgent: userAgent) {
+            var pageHTML = firstSubs.html
+            var pageFinalURL = firstSubs.finalURL.absoluteString
+            var page = 1
+            while page <= 24 {
+                let parsed = parseRule34Creators(from: pageHTML, baseURL: pageFinalURL, currentMemberID: memberID)
+                if let total = parsed.expectedTotal, total > 0 { expectedTotal = total }
+                var freshOnPage = 0
+                for creator in parsed.creators {
+                    let key = rule34CreatorKey(creator)
+                    if seenCreatorKeys.insert(key).inserted {
+                        creators.append(creator)
+                        freshOnPage += 1
+                    }
+                }
+                if freshOnPage == 0 || page == 24 { break }
+                if let total = expectedTotal, creators.count >= total { break }
+                let nextPage = page + 1
+                var candidates: [String] = []
+                if let next = parsed.nextURL, !candidates.contains(next) {
+                    candidates.append(next)
+                }
+                if candidates.isEmpty, let next = Rule34VideoSource.nextPageURL(from: pageHTML, baseURL: pageFinalURL), !candidates.contains(next) {
+                    candidates.append(next)
+                }
+                for candidate in Rule34VideoSource.memberPageCandidates(base: subsBase, page: nextPage) where !candidates.contains(candidate) {
+                    candidates.append(candidate)
+                }
+                var foundNext: (html: String, finalURL: URL, expectedTotal: Int?)?
+                for candidate in candidates {
+                    guard let fetched = await fetchRule34HTMLPage(candidates: [candidate], headers: headers, userAgent: userAgent) else { continue }
+                    let nextParsed = parseRule34Creators(from: fetched.html, baseURL: fetched.finalURL.absoluteString, currentMemberID: memberID)
+                    let hasFresh = nextParsed.creators.contains { !seenCreatorKeys.contains(rule34CreatorKey($0)) }
+                    if hasFresh {
+                        foundNext = (fetched.html, fetched.finalURL, nextParsed.expectedTotal)
                         break
                     }
                 }
-                if nextPosts.isEmpty { break }
-                posts = nextPosts
-            }
-        }
-        var creators: [CreatorItem] = []
-        var seenCreators = Set<String>()
-        if let subs = try? await fetch("https://rule34video.com/my/subscriptions/", headers: headers, userAgent: userAgent), subs.status == 200 {
-            let html = String(data: subs.data, encoding: .utf8) ?? ""
-            if let doc = HTML.document(html, baseURL: "https://rule34video.com/"), let base = URL(string: "https://rule34video.com/") {
-                for anchor in HTML.select(doc, "a[href]") {
-                    guard let href = HTML.absURL(anchor, "href", base: base), let url = URL(string: href) else { continue }
-                    let host = (url.host ?? "").lowercased()
-                    guard host == "rule34video.com" || host.hasSuffix(".rule34video.com") else { continue }
-                    let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
-                    guard parts.count >= 2, ["members", "models", "channels"].contains(parts[0]) else { continue }
-                    if parts[0] == "members", parts[1] == memberID { continue }
-                    if parts.contains("videos") || parts.contains("albums") { continue }
-                    let page = url.absoluteString.hasSuffix("/") ? url.absoluteString : url.absoluteString + "/"
-                    guard seenCreators.insert(page).inserted else { continue }
-                    var name = HTML.text(anchor)
-                    if name.count > 60 { name = "" }
-                    if name.isEmpty, let img = HTML.first(anchor, "img") {
-                        name = HTML.attr(img, "alt")
-                    }
-                    if name.isEmpty { name = parts.last ?? "Rule34Video creator" }
-                    creators.append(CreatorItem(
-                        name: name,
-                        handle: parts.last,
-                        avatarURL: HTML.absURL(HTML.first(anchor, "img"), "src", base: base),
-                        pageURL: page,
-                        sourceID: "rule34video",
-                        sourceName: "R34V"
-                    ))
-                    if creators.count >= 100 { break }
-                }
+                guard let next = foundNext else { break }
+                pageHTML = next.html
+                pageFinalURL = next.finalURL.absoluteString
+                if let total = next.expectedTotal, total > 0 { expectedTotal = total }
+                page = nextPage
             }
         }
         if items.isEmpty && creators.isEmpty {

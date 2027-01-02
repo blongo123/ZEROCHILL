@@ -31,12 +31,16 @@ final class RedGifsPlayback: ObservableObject {
 
     func load(_ item: MediaItem, muted: Bool, force: Bool = false) async {
         if !force, loadedItemID == item.id {
-            self.muted = muted
-            model.setMuted(muted)
-            if model.status == .ready && !model.isPlaying {
-                model.play()
+            let failed: Bool
+            if case .failed = model.status { failed = true } else { failed = false }
+            if !failed && errorMessage == nil {
+                self.muted = muted
+                model.setMuted(muted)
+                if model.status == .ready && !model.isPlaying {
+                    model.play()
+                }
+                return
             }
-            return
         }
         generation += 1
         let started = generation
@@ -105,45 +109,82 @@ final class RedGifsPlayback: ObservableObject {
 
 /// RedGifs mobile-style vertical paging feed. One video fills the screen; swipe up
 /// or down for the next one. Uses one shared player and shows the site's right-side
-/// views, likes and sound buttons on top of the video.
+/// views, likes and sound buttons on top of the video. Used by the Feed tab and by
+/// the watch view that opens from every RedGifs grid tile.
 @MainActor
 struct RedGifsReelFeed: View {
-    @ObservedObject var store: RedGifsFeedStore
-    let onOpen: (MediaItem) -> Void
+    let items: [MediaItem]
+    let startID: String?
+    let onNearEnd: (() -> Void)?
+    let onClose: (() -> Void)?
 
     @StateObject private var playback = RedGifsPlayback()
     @State private var currentID: String?
     @State private var isMuted = true
 
+    init(items: [MediaItem], startID: String? = nil, onNearEnd: (() -> Void)? = nil, onClose: (() -> Void)? = nil) {
+        self.items = items
+        self.startID = startID
+        self.onNearEnd = onNearEnd
+        self.onClose = onClose
+        _currentID = State(initialValue: startID)
+    }
+
+    /// Never depends on the scroll binding alone: the first item or tapped item
+    /// plays right away, even before the scroll view reports its position.
+    private var activeID: String? {
+        if let id = currentID, items.contains(where: { $0.id == id }) { return id }
+        if let start = startID, items.contains(where: { $0.id == start }) { return start }
+        return items.first?.id
+    }
+
     var body: some View {
         GeometryReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 0) {
-                    ForEach(store.items) { item in
-                        RedGifsReelPage(
-                            item: item,
-                            isCurrent: item.id == currentID,
-                            playback: playback,
-                            isMuted: $isMuted,
-                            onOpen: onOpen,
-                            onRetry: { Task { await playback.load(item, muted: isMuted, force: true) } }
-                        )
-                        .frame(width: proxy.size.width, height: proxy.size.height)
-                        .id(item.id)
+            ZStack(alignment: .topLeading) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(items) { item in
+                            RedGifsReelPage(
+                                item: item,
+                                isCurrent: item.id == activeID,
+                                playback: playback,
+                                isMuted: $isMuted,
+                                onRetry: { Task { await playback.load(item, muted: isMuted, force: true) } }
+                            )
+                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .id(item.id)
+                        }
                     }
+                    .scrollTargetLayout()
                 }
-                .scrollTargetLayout()
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: $currentID)
+                .background(Color.black)
+
+                if let onClose = onClose {
+                    Button {
+                        playback.tearDown()
+                        onClose()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(Color.black.opacity(0.55), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.leading, 12)
+                    .padding(.top, 8)
+                    .accessibilityLabel("Back")
+                }
             }
-            .scrollTargetBehavior(.paging)
-            .scrollPosition(id: $currentID)
-            .background(Color.black)
         }
         .background(Color.black)
-        .task(id: store.items.first?.id) {
-            syncInitialItem()
+        .task(id: activeID) {
+            await activate(activeID)
         }
-        .onChange(of: currentID) { _, newValue in
-            handleCurrentChange(newValue)
+        .onChange(of: items.count) { _, _ in
+            loadMoreIfNeeded()
         }
         .onChange(of: isMuted) { _, newValue in
             playback.setMuted(newValue)
@@ -153,21 +194,20 @@ struct RedGifsReelFeed: View {
         }
     }
 
-    private func syncInitialItem() {
-        guard let first = store.items.first else { return }
-        let stillValid = currentID.map { id in store.items.contains(where: { $0.id == id }) } ?? false
-        if !stillValid {
-            currentID = first.id
+    private func activate(_ id: String?) async {
+        guard let id = id, let item = items.first(where: { $0.id == id }) else { return }
+        loadMoreIfNeeded()
+        if item.kind == .video {
+            await playback.load(item, muted: isMuted)
+        } else {
+            playback.tearDown()
         }
-        let target = stillValid ? (currentID ?? first.id) : first.id
-        handleCurrentChange(target)
     }
 
-    private func handleCurrentChange(_ id: String?) {
-        guard let id = id, let item = store.items.first(where: { $0.id == id }) else { return }
-        Task { await playback.load(item, muted: isMuted) }
-        if let index = store.items.firstIndex(where: { $0.id == id }), index >= store.items.count - 4 {
-            store.loadMore()
+    private func loadMoreIfNeeded() {
+        guard let id = activeID, let index = items.firstIndex(where: { $0.id == id }) else { return }
+        if index >= items.count - 4 {
+            onNearEnd?()
         }
     }
 }
@@ -179,11 +219,14 @@ struct RedGifsReelPage: View {
     let isCurrent: Bool
     @ObservedObject var playback: RedGifsPlayback
     @Binding var isMuted: Bool
-    let onOpen: (MediaItem) -> Void
     let onRetry: () -> Void
 
     @EnvironmentObject private var theme: AppTheme
     @ObservedObject private var accounts = SourceAccountStore.shared
+
+    private var isVideo: Bool { item.kind == .video }
+    private var isReady: Bool { isVideo && playback.isReady(for: item) }
+    private var isLoading: Bool { isVideo && playback.isLoading(for: item) }
 
     private var isSaved: Bool {
         accounts.isItemSaved(item.id, sourceID: "redgifs")
@@ -193,7 +236,7 @@ struct RedGifsReelPage: View {
         ZStack {
             Color.black
 
-            if isCurrent && playback.isReady(for: item) {
+            if isCurrent && isReady {
                 PlayerSurface(player: playback.model.player, model: playback.model, allowsPiP: false)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -208,16 +251,30 @@ struct RedGifsReelPage: View {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    onOpen(item)
+                    guard isCurrent, isVideo else { return }
+                    if playback.isReady(for: item) {
+                        theme.tapFeedback()
+                        playback.togglePlay()
+                    } else if !playback.isLoading(for: item) {
+                        onRetry()
+                    }
                 }
 
-            if isCurrent && playback.isLoading(for: item) {
+            if isCurrent && isReady && !playback.model.isPlaying {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 44, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .shadow(color: .black.opacity(0.55), radius: 8)
+                    .allowsHitTesting(false)
+            }
+
+            if isCurrent && isLoading {
                 ProgressView()
                     .controlSize(.large)
                     .tint(.white)
             }
 
-            if isCurrent, let message = playback.errorMessage {
+            if isCurrent && isVideo, let message = playback.errorMessage {
                 VStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 22, weight: .semibold))
@@ -282,7 +339,7 @@ struct RedGifsReelPage: View {
             .padding(.trailing, 12)
             .padding(.bottom, 30)
 
-            if isCurrent && playback.isReady(for: item) {
+            if isCurrent && isReady {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     RedGifsReelProgressBar(model: playback.model)
@@ -304,6 +361,66 @@ struct RedGifsReelPage: View {
                 .foregroundStyle(.white)
         }
         .shadow(color: .black.opacity(0.6), radius: 4)
+    }
+}
+
+/// A full-screen RedGifs watch feed opened from a grid tile. Starts on the tapped
+/// video and keeps loading more from the same listing while swiping.
+struct RedGifsWatchRequest: Identifiable {
+    let id = UUID()
+    let listing: RedGifsListing?
+    let order: RedGifsOrder?
+    let items: [MediaItem]
+    let startItem: MediaItem
+}
+
+@MainActor
+struct RedGifsWatchView: View {
+    let request: RedGifsWatchRequest
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var store = RedGifsListingStore()
+    @State private var items: [MediaItem]
+
+    init(request: RedGifsWatchRequest) {
+        self.request = request
+        var initial = request.items
+        if !initial.contains(where: { $0.id == request.startItem.id }) {
+            initial.insert(request.startItem, at: 0)
+        }
+        if initial.isEmpty { initial = [request.startItem] }
+        _items = State(initialValue: initial)
+    }
+
+    var body: some View {
+        RedGifsReelFeed(
+            items: items,
+            startID: request.startItem.id,
+            onNearEnd: {
+                if request.listing != nil { store.loadMore() }
+            },
+            onClose: { dismiss() }
+        )
+        .background(Color.black.ignoresSafeArea())
+        .task {
+            guard let listing = request.listing else { return }
+            if let order = request.order {
+                await store.configure(listing, order: order)
+            } else {
+                await store.configure(listing)
+            }
+        }
+        .onChange(of: store.items) { _, newItems in
+            guard !newItems.isEmpty else { return }
+            var merged = newItems
+            if !merged.contains(where: { $0.id == request.startItem.id }) {
+                merged.insert(request.startItem, at: 0)
+            }
+            // Keep a longer queue passed in by the parent until the watch store catches up.
+            if request.items.count > merged.count && request.items.contains(where: { $0.id == request.startItem.id }) {
+                return
+            }
+            items = merged
+        }
     }
 }
 

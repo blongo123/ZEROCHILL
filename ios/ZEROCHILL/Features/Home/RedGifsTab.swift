@@ -36,6 +36,9 @@ struct RedGifsListing: Hashable {
     let title: String
     let subtitle: String?
     let kind: Kind
+    /// Search result type ("g" for GIFs, "i" for images) and Verified filter.
+    var searchType: String = "g"
+    var verifiedOnly: Bool = false
 }
 
 /// Loads the RedGifs home feeds: For You (when signed in) and Trending.
@@ -661,15 +664,20 @@ final class RedGifsListingStore: ObservableObject {
     private var page = 1
     private var generation = 0
 
-    func configure(_ next: RedGifsListing) async {
+    func configure(_ next: RedGifsListing, order overrideOrder: RedGifsOrder? = nil) async {
         if next == listing {
+            if let overrideOrder = overrideOrder { order = overrideOrder }
             if items.isEmpty && !isLoading { await reload() }
             return
         }
         listing = next
-        switch next.kind {
-        case .creator: order = .latest
-        default: order = .trending
+        if let overrideOrder = overrideOrder {
+            order = overrideOrder
+        } else {
+            switch next.kind {
+            case .creator: order = .latest
+            default: order = .trending
+            }
         }
         await reload()
     }
@@ -732,16 +740,40 @@ final class RedGifsListingStore: ObservableObject {
                 gifs = result.gifs
                 more = result.hasMore
             case .tag(let tag):
-                let result = try await RedGifsService.shared.search(query: "", order: order, page: page, tag: tag)
+                let result = try await RedGifsService.shared.searchGifs(
+                    query: "",
+                    type: listing.searchType,
+                    order: order,
+                    page: page,
+                    count: 40,
+                    verified: listing.verifiedOnly,
+                    tag: tag
+                )
                 gifs = result.gifs
                 more = result.hasMore
             case .search(let query):
-                let result = try await RedGifsService.shared.search(query: query, order: order, page: page)
+                let result = try await RedGifsService.shared.searchGifs(
+                    query: query,
+                    type: listing.searchType,
+                    order: order,
+                    page: page,
+                    count: 40,
+                    verified: listing.verifiedOnly
+                )
                 gifs = result.gifs
                 more = result.hasMore
             }
             guard generation == started else { return }
-            let mapped = gifs.compactMap { RedGifsSource.item(from: $0) }.filter { $0.kind == .video }
+            let includesImages: Bool
+            switch listing.kind {
+            case .search, .tag:
+                includesImages = listing.searchType == "i"
+            case .creator, .niche:
+                includesImages = false
+            }
+            let mapped = gifs.compactMap { RedGifsSource.item(from: $0) }.filter {
+                $0.kind == .video || (includesImages && $0.kind == .image)
+            }
             let known = Set(items.map { $0.id })
             var fresh: [MediaItem] = []
             for item in mapped where !known.contains(item.id) {
@@ -796,7 +828,7 @@ struct RedGifsTab: View {
             .navigationDestination(for: RedGifsRoute.self) { route in
                 switch route {
                 case .detail(let item):
-                    RedGifsDetailView(item: item)
+                    RedGifsWatchView(request: RedGifsWatchRequest(listing: nil, order: nil, items: [item], startItem: item))
                 case .listing(let listing):
                     RedGifsListingView(listing: listing)
                 case .search:
@@ -970,9 +1002,7 @@ struct RedGifsTab: View {
         } else if store.items.isEmpty {
             errorView("No videos came back from RedGifs. Try again.")
         } else {
-            RedGifsReelFeed(store: store, onOpen: { item in
-                path.append(RedGifsRoute.detail(item))
-            })
+            RedGifsReelFeed(items: store.items, onNearEnd: { store.loadMore() })
             .id(store.homeTab)
         }
     }

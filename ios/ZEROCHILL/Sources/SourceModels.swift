@@ -49,6 +49,13 @@ struct MediaItem: Identifiable, Hashable, Codable {
     var popularity: Int?
     /// View count when the source reports it (RedGifs). Nil when unknown.
     var views: Int?
+    /// Card metadata kept with synced items (Rule34Video favourites and other lists).
+    var ratingPercent: Int?
+    var ratingVotes: Int?
+    var comments: Int?
+    var addedText: String?
+    var isHD: Bool?
+    var previewURL: String?
 
     init(
         id: String? = nil,
@@ -71,7 +78,13 @@ struct MediaItem: Identifiable, Hashable, Codable {
         tags: [String]? = nil,
         isAudio: Bool? = nil,
         popularity: Int? = nil,
-        views: Int? = nil
+        views: Int? = nil,
+        ratingPercent: Int? = nil,
+        ratingVotes: Int? = nil,
+        comments: Int? = nil,
+        addedText: String? = nil,
+        isHD: Bool? = nil,
+        previewURL: String? = nil
     ) {
         let key = pageURL ?? mediaURL ?? title
         self.id = id ?? "\(sourceID)|\(key)"
@@ -95,6 +108,12 @@ struct MediaItem: Identifiable, Hashable, Codable {
         self.isAudio = isAudio
         self.popularity = popularity
         self.views = views
+        self.ratingPercent = ratingPercent
+        self.ratingVotes = ratingVotes
+        self.comments = comments
+        self.addedText = addedText
+        self.isHD = isHD
+        self.previewURL = previewURL
     }
 
     var isPlayable: Bool { kind == .video || mediaURL != nil }
@@ -581,13 +600,16 @@ struct MediaPostPage {
     var total: Int?
     var totalPages: Int?
     var notice: String?
+    /// For you taste summary read from the site page (Rule34Video).
+    var taste: Rule34TasteSummary?
 
-    init(posts: [MediaPost], hasMore: Bool, total: Int? = nil, totalPages: Int? = nil, notice: String? = nil) {
+    init(posts: [MediaPost], hasMore: Bool, total: Int? = nil, totalPages: Int? = nil, notice: String? = nil, taste: Rule34TasteSummary? = nil) {
         self.posts = posts
         self.hasMore = hasMore
         self.total = total
         self.totalPages = totalPages
         self.notice = notice
+        self.taste = taste
     }
 
     static func empty() -> MediaPostPage {

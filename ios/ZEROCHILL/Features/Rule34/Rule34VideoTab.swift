@@ -518,7 +518,7 @@ final class Rule34SearchStore: ObservableObject {
 
 /// R34V tab: Rule34Video only. Mirrors the Rule34Video mobile site: header with menu,
 /// logo, search and account, quick links, site notice, section heading, Filter and
-/// sort buttons, 2-column cards with date/rating/comments/views and numbered pages.
+/// sort buttons, responsive 2/4-column cards with date/rating/comments/views and numbered pages.
 @MainActor
 struct Rule34VideoTab: View {
     @EnvironmentObject private var theme: AppTheme
@@ -530,11 +530,12 @@ struct Rule34VideoTab: View {
     @State private var showSort = false
     @State private var showAccountSheet = false
     @State private var loginSource: SourceLoginDescriptor?
+    @State private var didRequestSync = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: sizeClass == .regular ? 4 : 2)
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -679,9 +680,15 @@ struct Rule34VideoTab: View {
                 .environmentObject(theme)
             }
         }
-        .task { await store.loadIfNeeded() }
+        .task {
+            await store.loadIfNeeded()
+            await syncIfNeeded()
+        }
         .onChange(of: accounts.signedInIDs) { _, _ in
-            Task { await store.loadRecommendations(force: true) }
+            Task {
+                await syncIfNeeded()
+                await store.loadRecommendations(force: true)
+            }
         }
         .onChange(of: accounts.tabItems["rule34video"]?.count ?? 0) { _, _ in
             refreshRecommendationsIfNeeded()
@@ -694,6 +701,24 @@ struct Rule34VideoTab: View {
     private func refreshRecommendationsIfNeeded() {
         guard accounts.isSignedIn("rule34video") else { return }
         Task { await store.loadRecommendations(force: true) }
+    }
+
+    private func syncIfNeeded() async {
+        guard !didRequestSync, accounts.isSignedIn("rule34video"), !accounts.isSyncing("rule34video") else { return }
+        didRequestSync = true
+        if accounts.items(for: "rule34video").isEmpty || accounts.creators(for: "rule34video").isEmpty {
+            await accounts.sync("rule34video")
+        }
+    }
+
+    private func artistInitials(_ name: String) -> String {
+        let words = name.split(whereSeparator: { $0.isWhitespace || $0 == "_" || $0 == "-" })
+        var letters = ""
+        for word in words.prefix(2) {
+            if let first = word.first { letters.append(first) }
+        }
+        if letters.isEmpty { letters = String(name.prefix(1)) }
+        return letters.uppercased()
     }
 
     private var recommendedSection: some View {
@@ -728,7 +753,7 @@ struct Rule34VideoTab: View {
     }
 
     private var followedArtistsSection: some View {
-        let artists = Array(accounts.creators(for: "rule34video").prefix(12))
+        let artists = accounts.creators(for: "rule34video")
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Artists you follow")
@@ -744,15 +769,32 @@ struct Rule34VideoTab: View {
             }
             .padding(.horizontal, 2)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(artists) { artist in
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(artists.indices, id: \.self) { index in
+                        let artist = artists[index]
                         NavigationLink(value: Rule34SubscriptionsView.route(for: artist)) {
                             VStack(spacing: 6) {
-                                RemoteImage(url: URL(string: artist.avatarURL ?? ""), headers: Rule34Style.imageHeaders)
+                                ZStack(alignment: .topLeading) {
+                                    ZStack {
+                                        Circle().fill(Rule34Style.button)
+                                        Text(artistInitials(artist.name))
+                                            .font(.system(size: 18, weight: .heavy, design: .rounded))
+                                            .foregroundStyle(.white)
+                                        if let raw = artist.avatarURL, !raw.isEmpty, let url = URL(string: raw) {
+                                            RemoteImage(url: url, headers: Rule34Style.imageHeaders)
+                                                .frame(width: 62, height: 62)
+                                                .clipShape(Circle())
+                                        }
+                                    }
                                     .frame(width: 62, height: 62)
-                                    .clipShape(Circle())
-                                    .background(Rule34Style.button)
                                     .overlay(Circle().strokeBorder(Rule34Style.line, lineWidth: 0.8))
+                                    Text("\(index + 1)")
+                                        .font(.system(size: 10, weight: .heavy, design: .rounded))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 20, height: 20)
+                                        .background(Rule34Style.accent, in: Circle())
+                                        .offset(x: 2, y: -2)
+                                }
                                 Text(artist.name)
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(Rule34Style.titleText)
@@ -766,6 +808,7 @@ struct Rule34VideoTab: View {
                     }
                 }
                 .padding(.horizontal, 2)
+                .padding(.top, 2)
             }
         }
         .padding(.top, 2)

@@ -12,14 +12,14 @@ struct Rule34SearchView: View {
     @EnvironmentObject private var theme: AppTheme
     @Environment(\.dismiss) private var dismiss
     @StateObject private var store: Rule34SearchStore
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @FocusState private var searchFocused: Bool
     @State private var showSort = false
     @State private var showFilter = false
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: sizeClass == .regular ? 4 : 2)
+    }
 
     init(initialQuery: String? = nil) {
         self.initialQuery = initialQuery
@@ -663,18 +663,20 @@ struct Rule34ForYouView: View {
     @State private var total: Int?
     @State private var totalPages: Int?
     @State private var hasMore = false
+    @State private var taste: Rule34TasteSummary?
+    @State private var showFilter = false
+    @State private var showSort = false
+    @State private var pendingSearch = ""
+    @State private var searchPresented = false
     @State private var loginSource: SourceLoginDescriptor?
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     private let source = Rule34VideoSource()
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: sizeClass == .regular ? 4 : 2)
+    }
 
     private var signedIn: Bool { accounts.isSignedIn("rule34video") }
-    private var username: String {
-        accounts.profile("rule34video")?.username ?? ""
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -683,6 +685,14 @@ struct Rule34ForYouView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if signedIn {
                         signedInHeader
+                        Rule34FilterSortButtons(
+                            sortTitle: Rule34Sort.bestMatch.buttonTitle,
+                            onFilter: { showFilter = true },
+                            onSort: { showSort = true }
+                        )
+                        if let taste = taste, taste.totalActions != nil || !taste.pills.isEmpty {
+                            tasteCard(taste)
+                        }
                     } else {
                         signedOutPromo
                     }
@@ -711,6 +721,23 @@ struct Rule34ForYouView: View {
         .onChange(of: accounts.signedInIDs) { _, _ in
             Task { await load(force: true) }
         }
+        .sheet(isPresented: $showSort) {
+            Rule34SortSheet(selected: .bestMatch, options: [.bestMatch], onSelect: { _ in
+                showSort = false
+            })
+        }
+        .sheet(isPresented: $showFilter) {
+            Rule34FilterSheet(categories: [], initialSort: .bestMatch, sortOptions: [.bestMatch], onApply: { filter in
+                let text = filter.query.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    pendingSearch = text
+                    searchPresented = true
+                }
+            })
+        }
+        .navigationDestination(isPresented: $searchPresented) {
+            Rule34SearchView(initialQuery: pendingSearch)
+        }
         .sheet(item: $loginSource, onDismiss: {
             Task {
                 await SourceAccountStore.shared.sync("rule34video")
@@ -725,15 +752,77 @@ struct Rule34ForYouView: View {
     }
 
     private var signedInHeader: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text("For you")
                 .font(.system(size: 23, weight: .bold))
                 .foregroundStyle(.white)
-            Text(username.isEmpty ? "Recommended from your Rule34Video account." : "Recommended for " + username + " from your Rule34Video account.")
-                .font(.system(size: 12))
-                .foregroundStyle(Rule34Style.muted)
-                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if accounts.isSyncing("rule34video") {
+                ProgressView().controlSize(.small).tint(.white)
+            }
         }
+    }
+
+    private func tasteCard(_ taste: Rule34TasteSummary) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Your taste")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 0)
+                if let total = taste.totalActions {
+                    Text(Rule34Format.full(total) + " things you did")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Rule34Style.muted)
+                }
+            }
+            if let subs = taste.subscriptions, let likes = taste.likes, let favs = taste.favourites {
+                Text("From " + Rule34Format.full(subs) + " subscriptions, " + Rule34Format.full(likes) + " likes and " + Rule34Format.full(favs) + " favourites.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Rule34Style.titleText.opacity(0.85))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !taste.pills.isEmpty {
+                FlowLayout(spacing: 6, lineSpacing: 6) {
+                    ForEach(taste.pills) { pill in
+                        tastePill(pill)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Rule34Style.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Rule34Style.accentLight.opacity(0.7), lineWidth: 1)
+        )
+    }
+
+    private func tastePill(_ pill: Rule34TastePill) -> some View {
+        HStack(spacing: 5) {
+            Text(pill.letter)
+                .font(.system(size: 10, weight: .heavy))
+                .foregroundStyle(Rule34Style.accentLight)
+                .lineLimit(1)
+            Text(pill.name)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            if !pill.detail.isEmpty {
+                Text(pill.detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Rule34Style.muted)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(Rule34Style.button, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Rule34Style.line, lineWidth: 0.7)
+        )
     }
 
     private var signedOutPromo: some View {
@@ -855,6 +944,7 @@ struct Rule34ForYouView: View {
         do {
             let result = try await source.accountForYou(page: 1)
             posts = result.posts
+            taste = result.taste
             page = 1
             total = result.total
             totalPages = result.totalPages
@@ -882,6 +972,7 @@ struct Rule34ForYouView: View {
         do {
             let result = try await source.accountForYou(page: safe)
             posts = result.posts
+            taste = result.taste
             page = safe
             total = result.total
             totalPages = result.totalPages
@@ -915,12 +1006,12 @@ struct Rule34FavoritesView: View {
     @State private var didLoad = false
     @State private var showSort = false
     @State private var loginSource: SourceLoginDescriptor?
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     private let source = Rule34VideoSource()
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: sizeClass == .regular ? 4 : 2)
+    }
 
     private var signedIn: Bool { accounts.isSignedIn("rule34video") }
     private var username: String {
@@ -956,10 +1047,9 @@ struct Rule34FavoritesView: View {
             Task { await load(force: true) }
         }
         .sheet(isPresented: $showSort) {
-            Rule34SortSheet(selected: sort, options: Rule34Sort.browseCases, onSelect: { next in
+            Rule34SortSheet(selected: sort, options: [.latest, .popular, .top, .longest], onSelect: { next in
                 showSort = false
                 sort = next
-                Task { await load(force: true) }
             })
         }
         .sheet(item: $loginSource, onDismiss: {
@@ -977,20 +1067,38 @@ struct Rule34FavoritesView: View {
 
     @ViewBuilder
     private func signedInContent(localPosts: [MediaPost]) -> some View {
+        let sorted = sortedFavorites(localPosts)
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text("Favourites")
                 .font(.system(size: 23, weight: .bold))
                 .foregroundStyle(.white)
-            let count = total ?? (posts.isEmpty ? localPosts.count : posts.count)
-            if count > 0 {
-                Text("(" + Rule34Format.full(count) + ")")
+            if !sorted.isEmpty {
+                Text("(" + Rule34Format.full(sorted.count) + ")")
                     .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(Rule34Style.muted)
             }
             Spacer(minLength: 0)
-            if isLoading && !posts.isEmpty {
-                ProgressView().controlSize(.small).tint(.white)
+            Button {
+                theme.tapFeedback()
+                Task { await accounts.sync("rule34video") }
+            } label: {
+                HStack(spacing: 5) {
+                    if accounts.isSyncing("rule34video") {
+                        ProgressView().controlSize(.small).tint(.white)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .bold))
+                    }
+                    Text(accounts.isSyncing("rule34video") ? "Syncing…" : "Sync")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 34)
+                .background(Rule34Style.button, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
+            .buttonStyle(.plain)
+            .disabled(accounts.isSyncing("rule34video"))
         }
         if !username.isEmpty {
             Text("Favourites from " + username + "'s Rule34Video account.")
@@ -1024,23 +1132,23 @@ struct Rule34FavoritesView: View {
         }
         .buttonStyle(.plain)
 
-        if posts.isEmpty && localPosts.isEmpty {
-            if isLoading {
+        if sorted.isEmpty {
+            if accounts.isSyncing("rule34video") || isLoading {
                 VStack(spacing: 10) {
                     ProgressView().controlSize(.large).tint(.white)
-                    Text("Loading your favourites…")
+                    Text("Syncing your favourites…")
                         .font(.system(size: 13))
                         .foregroundStyle(Rule34Style.muted)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, 40)
-            } else if let error = errorMessage {
+            } else if let error = accounts.errors["rule34video"] ?? errorMessage {
                 Rule34MessageView(
                     icon: "wifi.exclamationmark",
                     title: "Favourites did not load",
                     message: error,
-                    retryTitle: "Try again",
-                    retry: { Task { await load(force: true) } }
+                    retryTitle: "Sync again",
+                    retry: { Task { await accounts.sync("rule34video") } }
                 )
             } else {
                 Rule34MessageView(
@@ -1050,14 +1158,8 @@ struct Rule34FavoritesView: View {
                 )
             }
         } else {
-            let shown = posts.isEmpty ? localPosts : posts
-            if posts.isEmpty {
-                Text("Favourites from your Rule34Video account.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Rule34Style.muted)
-            }
             LazyVGrid(columns: columns, spacing: 14) {
-                ForEach(shown) { post in
+                ForEach(sorted) { post in
                     NavigationLink(value: Rule34Route.video(post)) {
                         Rule34VideoCard(post: post)
                     }
@@ -1065,18 +1167,19 @@ struct Rule34FavoritesView: View {
                     .accessibilityLabel(post.shortTitle)
                 }
             }
-            if !posts.isEmpty {
-                Rule34PaginationBar(
-                    page: page,
-                    totalPages: totalPages,
-                    hasMore: hasMore,
-                    isLoading: isLoading,
-                    show: !posts.isEmpty || page > 1,
-                    onSelect: { target in Task { await goToPage(target) } },
-                    onPrevious: { Task { await goToPage(page - 1) } },
-                    onNext: { Task { await goToPage(page + 1) } }
-                )
-            }
+        }
+    }
+
+    private func sortedFavorites(_ input: [MediaPost]) -> [MediaPost] {
+        switch sort {
+        case .popular:
+            return input.sorted { ($0.views ?? 0) > ($1.views ?? 0) }
+        case .top:
+            return input.sorted { ($0.ratingPercent ?? 0) > ($1.ratingPercent ?? 0) }
+        case .longest:
+            return input.sorted { ($0.durationSeconds ?? 0) > ($1.durationSeconds ?? 0) }
+        default:
+            return input
         }
     }
 
@@ -1170,25 +1273,13 @@ struct Rule34FavoritesView: View {
         }
         if didLoad && !force { return }
         didLoad = true
-        isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
-        do {
-            let result = try await source.accountFavourites(page: 1, sort: sort)
-            posts = result.posts
-            page = 1
-            total = result.total
-            totalPages = result.totalPages
-            hasMore = result.hasMore
-        } catch is CancellationError {
-            return
-        } catch {
-            posts = []
-            total = nil
-            totalPages = nil
-            hasMore = false
-            errorMessage = error.localizedDescription
+        if accounts.items(for: "rule34video").isEmpty && !accounts.isSyncing("rule34video") {
+            isLoading = true
+            await accounts.sync("rule34video")
+            isLoading = false
         }
+        posts = []
     }
 
     private func goToPage(_ target: Int) async {
@@ -1239,7 +1330,13 @@ struct Rule34FavoritesView: View {
             tags: item.tags,
             isAudio: item.isAudio,
             popularity: item.popularity,
-            views: item.views
+            views: item.views,
+            ratingPercent: item.ratingPercent,
+            ratingVotes: item.ratingVotes,
+            comments: item.comments,
+            addedText: item.addedText,
+            isHD: item.isHD,
+            previewURL: item.previewURL
         )
         return MediaPost(
             id: "rule34video|favorite|" + item.id,
@@ -1256,7 +1353,13 @@ struct Rule34FavoritesView: View {
             media: [media],
             durationSeconds: item.durationSeconds,
             popularity: item.popularity,
-            views: item.views
+            views: item.views,
+            ratingPercent: item.ratingPercent,
+            addedText: item.addedText,
+            comments: item.comments,
+            ratingVotes: item.ratingVotes,
+            isHD: item.isHD,
+            previewURL: item.previewURL
         )
     }
 }
@@ -1323,6 +1426,10 @@ struct Rule34SubscriptionsView: View {
         }
         .background(Rule34Style.page.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+        .task {
+            guard signedIn, artists.isEmpty, !syncing else { return }
+            await accounts.sync("rule34video")
+        }
         .sheet(item: $loginSource, onDismiss: {
             Task { await accounts.sync("rule34video") }
         }) { source in
@@ -1410,29 +1517,54 @@ struct Rule34SubscriptionsView: View {
         )
     }
 
+    private func initials(_ name: String) -> String {
+        let words = name.split(whereSeparator: { $0.isWhitespace || $0 == "_" || $0 == "-" })
+        var letters = ""
+        for word in words.prefix(2) {
+            if let first = word.first { letters.append(first) }
+        }
+        if letters.isEmpty { letters = String(name.prefix(1)) }
+        return letters.uppercased()
+    }
+
     private func row(_ artist: CreatorItem) -> some View {
-        HStack(spacing: 10) {
-            RemoteImage(url: URL(string: artist.avatarURL ?? ""), headers: Rule34Style.imageHeaders)
-                .frame(width: 46, height: 46)
-                .clipShape(Circle())
-                .background(Rule34Style.button)
-                .overlay(Circle().strokeBorder(Rule34Style.line, lineWidth: 0.8))
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(Rule34Style.button)
+                Text(initials(artist.name))
+                    .font(.system(size: 15, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                if let raw = artist.avatarURL, !raw.isEmpty, let url = URL(string: raw) {
+                    RemoteImage(url: url, headers: Rule34Style.imageHeaders)
+                        .frame(width: 46, height: 46)
+                        .clipShape(Circle())
+                }
+            }
+            .frame(width: 46, height: 46)
+            .overlay(Circle().strokeBorder(Rule34Style.line, lineWidth: 0.8))
+            VStack(alignment: .leading, spacing: 4) {
                 Text(artist.name)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Rule34Style.titleText)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
                     .lineLimit(1)
-                Text(artist.handle.map { "@" + $0 } ?? "Subscription")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Rule34Style.muted)
-                    .lineLimit(1)
+                Text("ARTIST")
+                    .font(.system(size: 9, weight: .heavy))
+                    .tracking(0.6)
+                    .foregroundStyle(Rule34Style.accentLight)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(Rule34Style.accentLight.opacity(0.7), lineWidth: 0.8)
+                    )
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Rule34Style.muted)
         }
-        .padding(10)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .background(Rule34Style.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)

@@ -8,13 +8,14 @@ import SwiftUI
 struct RedGifsSearchView: View {
     @EnvironmentObject private var theme: AppTheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @StateObject private var store = RedGifsSearchStore()
     @FocusState private var searchFocused: Bool
+    @State private var watch: RedGifsWatchRequest?
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 6),
-        GridItem(.flexible(), spacing: 6)
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: sizeClass == .regular ? 10 : 6), count: sizeClass == .regular ? 4 : 2)
+    }
 
     private var queryBinding: Binding<String> {
         Binding(
@@ -58,6 +59,10 @@ struct RedGifsSearchView: View {
             if store.activeQuery.isEmpty {
                 searchFocused = true
             }
+        }
+        .fullScreenCover(item: $watch) { request in
+            RedGifsWatchView(request: request)
+                .environmentObject(theme)
         }
     }
 
@@ -620,7 +625,21 @@ struct RedGifsSearchView: View {
         } else {
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(store.items) { item in
-                    NavigationLink(value: RedGifsRoute.detail(item)) {
+                    Button {
+                        theme.tapFeedback()
+                        watch = RedGifsWatchRequest(
+                            listing: RedGifsListing(
+                                title: "Search: " + store.activeQuery,
+                                subtitle: nil,
+                                kind: .search(store.activeQuery),
+                                searchType: store.topic == .images ? "i" : "g",
+                                verifiedOnly: store.verifiedOnly
+                            ),
+                            order: store.order,
+                            items: store.items,
+                            startItem: item
+                        )
+                    } label: {
                         RedGifsGridCard(item: item)
                     }
                     .buttonStyle(.plain)
@@ -823,11 +842,15 @@ final class RedGifsNichesStore: ObservableObject {
 @MainActor
 struct RedGifsNichesView: View {
     @StateObject private var store = RedGifsNichesStore()
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: sizeClass == .regular ? 4 : 2)
+    }
+
+    private var tileHeight: CGFloat {
+        sizeClass == .regular ? 150 : 118
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -873,7 +896,7 @@ struct RedGifsNichesView: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     RemoteImage(url: URL(string: niche.thumbnail ?? ""), headers: RedGifsStyle.imageHeaders)
                                         .frame(maxWidth: .infinity)
-                                        .frame(height: 118)
+                                        .frame(height: tileHeight)
                                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                         .background(RedGifsStyle.card)
                                     Text(niche.name)
